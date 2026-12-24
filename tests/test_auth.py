@@ -410,3 +410,99 @@ def test_production_requires_strong_non_placeholder_session_secret() -> None:
         session_secret_key=SecretStr("x" * 32),
     )
     assert strong_prod.get_session_signing_key() == (b"x" * 32)
+
+
+def test_malformed_and_malleated_base64url_tokens_rejected(
+    client: TestClient,
+) -> None:
+    created = _mint_demo(client, role="farmer")
+    header_b64, payload_b64, sig_b64 = created["access_token"].split(".")
+    client.cookies.clear()
+
+    malleated_tokens = [
+        f"{header_b64}.{payload_b64}.{sig_b64}!!!",
+        f"{header_b64}.{payload_b64}.{sig_b64}=",
+        f"{header_b64}.{payload_b64}.{sig_b64}===",
+        f"{header_b64}.{payload_b64}.!{sig_b64}",
+        f"{header_b64}=.{payload_b64}.{sig_b64}",
+        f"{header_b64}.{payload_b64}=.{sig_b64}",
+    ]
+    for bad_token in malleated_tokens:
+        resp = client.get(
+            "/api/sessions/me", headers={"Authorization": f"Bearer {bad_token}"}
+        )
+        assert resp.status_code == 401, f"Expected 401 for {bad_token!r}, got {resp.status_code}"
+
+
+@pytest.mark.parametrize(
+    ("app_env", "secret"),
+    [
+        ("production", ""),
+        ("production", "replace-with-strong-random-secret"),
+        ("production", "short-prod-secret-20chars"),
+        ("development", ""),
+        ("development", "replace-with-strong-random-secret"),
+        ("development", "too-short"),
+    ],
+)
+def test_startup_fails_fast_when_signing_key_invalid_outside_test_mode(
+    db_engine: Engine, app_env: str, secret: str
+) -> None:
+    bad_settings = Settings(
+        app_env=app_env,  # type: ignore[arg-type]
+        database_url="sqlite:///:memory:",
+        session_secret_key=SecretStr(secret),
+    )
+    app = create_app(engine=db_engine, settings=bad_settings)
+    with pytest.raises(RuntimeError):
+        with TestClient(app):
+            pass
+
+
+def test_development_accepts_stable_configured_signing_key(
+    db_engine: Engine,
+) -> None:
+    dev_settings = Settings(
+        app_env="development",
+        database_url="sqlite:///:memory:",
+        session_secret_key=SecretStr("stable-dev-signing-key-123456"),
+    )
+    app = create_app(engine=db_engine, settings=dev_settings)
+    with TestClient(app) as c:
+        assert c.get("/health").status_code == 200
+        resp = c.post("/api/sessions/demo")
+        assert resp.status_code == 201
+        cookie_hdr = resp.headers.get("set-cookie", "").lower()
+        assert "httponly" in cookie_hdr
+        assert "samesite=lax" in cookie_hdr
+        assert "secure" not in cookie_hdr
+
+
+def test_production_cookie_sets_httponly_samesite_and_secure(
+    db_engine: Engine,
+) -> None:
+    prod_settings = Settings(
+        app_env="production",
+        database_url="sqlite:///:memory:",
+        session_secret_key=SecretStr("p" * 32),
+    )
+    app = create_app(engine=db_engine, settings=prod_settings)
+    with TestClient(app) as c:
+        demo_resp = c.post("/api/sessions/demo")
+        assert demo_resp.status_code == 201
+        demo_cookie = demo_resp.headers.get("set-cookie", "").lower()
+        assert "httponly" in demo_cookie
+        assert "samesite=lax" in demo_cookie
+        assert "secure" in demo_cookie
+
+        token = demo_resp.json()["access_token"]
+        switch_resp = c.post(
+            "/api/sessions/demo/switch-role",
+            json={"role": "buyer"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert switch_resp.status_code == 200
+        switch_cookie = switch_resp.headers.get("set-cookie", "").lower()
+        assert "httponly" in switch_cookie
+        assert "samesite=lax" in switch_cookie
+        assert "secure" in switch_cookie

@@ -31,6 +31,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        # Fail fast if session signing key is missing or weak for the active environment.
+        active_settings.get_session_signing_key()
         db_engine = engine or get_engine()
         application.state.db_engine = db_engine
         application.state.settings = active_settings

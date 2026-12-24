@@ -14,6 +14,7 @@ from enum import StrEnum
 import hashlib
 import hmac
 import json
+import re
 import time
 import uuid
 
@@ -22,6 +23,7 @@ from app.db.models import WorkspaceMode
 _ALLOWED_HEADER = {"alg": "HS256", "typ": "JWT"}
 _VALID_MODES = {m.value for m in WorkspaceMode}
 _MAX_FUTURE_IAT_SKEW_SECONDS = 30
+_STRICT_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class SessionRole(StrEnum):
@@ -61,13 +63,18 @@ def _b64url_encode(data: bytes) -> str:
 
 
 def _b64url_decode(segment: str) -> bytes:
-    if not segment or not segment.isascii():
+    if not segment or not _STRICT_B64URL_RE.fullmatch(segment):
         raise TokenInvalidError("Invalid base64url segment")
+    if len(segment) % 4 == 1:
+        raise TokenInvalidError("Invalid base64url length")
     padding = "=" * (-len(segment) % 4)
     try:
-        return base64.urlsafe_b64decode(segment + padding)
+        decoded = base64.urlsafe_b64decode(segment + padding)
     except Exception as exc:
         raise TokenInvalidError("Malformed base64url encoding") from exc
+    if _b64url_encode(decoded) != segment:
+        raise TokenInvalidError("Non-canonical base64url encoding")
+    return decoded
 
 
 def _sign(signing_input: bytes, secret_key: bytes) -> bytes:
@@ -157,11 +164,12 @@ def verify_session_token(
     if not isinstance(header, dict) or header != _ALLOWED_HEADER:
         raise TokenInvalidError("Unsupported token algorithm or header")
 
-    # Constant-time HMAC-SHA256 signature verification.
+    # Constant-time canonical base64url HMAC-SHA256 signature verification.
+    if not _STRICT_B64URL_RE.fullmatch(sig_b64):
+        raise TokenInvalidError("Invalid token signature encoding")
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    expected_sig = _sign(signing_input, secret_key)
-    provided_sig = _b64url_decode(sig_b64)
-    if not hmac.compare_digest(expected_sig, provided_sig):
+    expected_sig_b64 = _b64url_encode(_sign(signing_input, secret_key))
+    if not hmac.compare_digest(expected_sig_b64, sig_b64):
         raise TokenInvalidError("Invalid token signature")
 
     # Parse and validate claims.

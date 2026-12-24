@@ -15,7 +15,7 @@ _PLACEHOLDER_SECRETS = frozenset(
         "secret",
     }
 )
-_EPHEMERAL_DEV_SECRET = secrets.token_hex(32)
+_EPHEMERAL_TEST_SECRET = secrets.token_hex(32)
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -79,9 +79,9 @@ class Settings(BaseSettings):
     def get_session_signing_key(self) -> bytes:
         """Return validated HMAC-SHA256 signing key bytes.
 
-        In production, an explicit strong `SESSION_SECRET_KEY` (>= 32 chars, non-placeholder)
-        is mandatory. In development/test, an empty key falls back to a process-ephemeral
-        CSPRNG key rather than a hardcoded static secret.
+        Outside `test` mode, a stable configured `SESSION_SECRET_KEY` is mandatory
+        (>= 32 chars in `production`, >= 16 chars in `development`, never a placeholder).
+        In `test` mode, an unset key falls back to a process-ephemeral CSPRNG key.
         """
         raw = self.session_secret_key.get_secret_value().strip()
         if self.app_env == "production":
@@ -91,8 +91,16 @@ class Settings(BaseSettings):
                 )
             return raw.encode("utf-8")
 
+        if self.app_env == "development":
+            if raw in _PLACEHOLDER_SECRETS or len(raw) < 16:
+                raise RuntimeError(
+                    "SESSION_SECRET_KEY must be configured (>= 16 chars, non-placeholder) in development."
+                )
+            return raw.encode("utf-8")
+
+        # app_env == "test"
         if raw in _PLACEHOLDER_SECRETS:
-            return _EPHEMERAL_DEV_SECRET.encode("utf-8")
+            return _EPHEMERAL_TEST_SECRET.encode("utf-8")
         if len(raw) < 16:
             raise RuntimeError(
                 "SESSION_SECRET_KEY must be at least 16 characters when explicitly configured."

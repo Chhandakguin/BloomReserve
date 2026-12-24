@@ -31,13 +31,13 @@ def test_health_endpoint_returns_ok(client: TestClient, db_engine: Engine) -> No
 
 
 def test_health_endpoint_returns_503_when_db_unavailable(
-    monkeypatch, db_engine: Engine
+    monkeypatch, db_engine: Engine, test_settings
 ) -> None:
     def _broken_probe(_engine: Engine) -> bool:
         raise RuntimeError("simulated database outage")
 
     monkeypatch.setattr("app.main.check_db_connection", _broken_probe)
-    app = create_app(engine=db_engine)
+    app = create_app(engine=db_engine, settings=test_settings)
     with TestClient(app) as test_client:
         response = test_client.get("/health")
 
