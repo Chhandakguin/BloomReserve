@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
+import re
 from typing import Any, Literal, Protocol
 import unicodedata
 
@@ -32,29 +33,51 @@ CoordinateSource = Literal["lot_coordinates", "district_lookup", "none"]
 _KNOWN_DISTRICT_COORDS: dict[str, tuple[float, float]] = {
     "panskura": (22.397, 87.741),
     "পাঁশকুড়া": (22.397, 87.741),
+    "पंशकुरा": (22.397, 87.741),
+    "पांशकुरा": (22.397, 87.741),
     "kolaghat": (22.431, 87.871),
     "কোলাঘাট": (22.431, 87.871),
+    "कोलाघाट": (22.431, 87.871),
     "purba medinipur": (22.075, 87.775),
     "পূর্ব মেদিনীপুর": (22.075, 87.775),
+    "पूर्व मेदिनीपुर": (22.075, 87.775),
+    "पुर्बा मेदिनीपुर": (22.075, 87.775),
     "paschim medinipur": (22.426, 87.319),
     "পশ্চিম মেদিনীপুর": (22.426, 87.319),
+    "पश्चिम मेदिनीपुर": (22.426, 87.319),
     "jalpaiguri": (26.543, 88.720),
     "জলপাইগুড়ি": (26.543, 88.720),
     "जलपाईगुड़ी": (26.543, 88.720),
     "kalimpong": (27.060, 88.469),
     "কালিম্পং": (27.060, 88.469),
+    "कालिम्पोंग": (27.060, 88.469),
+    "कलिम्पोंग": (27.060, 88.469),
     "howrah": (22.595, 88.263),
     "হাওড়া": (22.595, 88.263),
+    "हावड़ा": (22.595, 88.263),
     "nadia": (23.471, 88.556),
     "নদিয়া": (23.471, 88.556),
+    "नदिया": (23.471, 88.556),
+    "नदीया": (23.471, 88.556),
     "ranaghat": (23.178, 88.567),
     "রানাঘাট": (23.178, 88.567),
+    "राणाघाट": (23.178, 88.567),
     "kolkata": (22.572, 88.363),
     "কলকাতা": (22.572, 88.363),
+    "कोलकाता": (22.572, 88.363),
     "siliguri": (26.727, 88.395),
+    "শিলিগুড়ি": (26.727, 88.395),
+    "सिलीगुड़ी": (26.727, 88.395),
     "malda": (25.011, 88.141),
+    "মালদা": (25.011, 88.141),
+    "মালদহ": (25.011, 88.141),
+    "मालदा": (25.011, 88.141),
     "murshidabad": (24.175, 88.280),
+    "মুর্শিদাবাদ": (24.175, 88.280),
+    "मुर्शिदाबाद": (24.175, 88.280),
 }
+
+_DISTRICT_STOPWORDS = frozenset({"district", "dist", "জেলা", "जिला", "ज़िला"})
 
 
 @dataclass(frozen=True)
@@ -111,6 +134,12 @@ def resolve_lot_coordinates(
     if district:
         normalized = unicodedata.normalize("NFC", district).strip().lower()
         coords = _KNOWN_DISTRICT_COORDS.get(normalized)
+        if coords is not None:
+            return coords[0], coords[1], "district_lookup"
+        cleaned = re.sub(r"[.,;।()]+", " ", normalized)
+        tokens = [tok for tok in cleaned.split() if tok not in _DISTRICT_STOPWORDS]
+        stripped_district = " ".join(tokens)
+        coords = _KNOWN_DISTRICT_COORDS.get(stripped_district)
         if coords is not None:
             return coords[0], coords[1], "district_lookup"
 

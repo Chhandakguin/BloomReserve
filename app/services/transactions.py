@@ -38,6 +38,8 @@ from app.db.models import (
 )
 from app.optimizer import (
     OptimizationResult,
+    build_deterministic_explanations,
+    build_solver_limit_explanations,
     buyer_candidate_from_model,
     lot_input_from_model,
     optimize_split_lot,
@@ -117,26 +119,8 @@ def _assert_lot_invariant(lot: HarvestLot) -> None:
 
 
 def _build_deterministic_explanation_en(opt: OptimizationResult) -> str:
-    """Deterministic traceable Rupee explanation (no external AI calls in Phase 1.4)."""
-    if not opt.is_feasible:
-        return (
-            f"No feasible recovery plan beats fallback baseline "
-            f"(Rs {opt.baseline_fallback_net_inr}) for {opt.unallocated_kg} kg of "
-            f"{opt.flower_type.value}."
-        )
-    parts = [
-        f"Proposed split across {len(opt.allocations)} destination(s) for "
-        f"{opt.allocated_kg}/{opt.unallocated_kg} kg: "
-        f"total settled net Rs {opt.total_net_inr} "
-        f"(gain +Rs {opt.net_gain_over_fallback_inr} over Rs {opt.baseline_fallback_net_inr} fallback)."
-    ]
-    parts.append(
-        f"Projected standing demand (pending approval): Rs {opt.projected_standing_net_inr}; "
-        f"unconfirmed external offers (pending WhatsApp reply): Rs {opt.unconfirmed_external_offer_net_inr}; "
-        f"residual fallback ({opt.fallback_remaining_kg} kg): Rs {opt.fallback_net_inr}; "
-        f"confirmed revenue prior to approval: Rs 0.00."
-    )
-    return " ".join(parts)
+    """Backward-compatible wrapper returning deterministic English Rupee explanation."""
+    return build_deterministic_explanations(opt).explanation_en
 
 
 def _compute_proposal_expiry(
@@ -208,6 +192,11 @@ def _create_proposal_record(
         if not fallback_on_solver_limit:
             raise ValidationOperationError(str(exc)) from exc
         fb_net = _round_inr(lot.available_kg * lot.fallback_net_per_kg)
+        limit_expl = build_solver_limit_explanations(
+            unallocated_kg=lot.available_kg,
+            fallback_net_inr=fb_net,
+            detail=str(exc),
+        )
         proposal = RecoveryProposal(
             workspace_id=lot.workspace_id,
             harvest_lot_id=lot.id,
@@ -218,9 +207,9 @@ def _create_proposal_record(
             total_net_inr=fb_net,
             fallback_remaining_kg=lot.available_kg,
             fallback_net_inr=fb_net,
-            explanation_en=(
-                f"Automatic recovery skipped because candidate pool exceeded exact solver limit: {exc}"
-            ),
+            explanation_en=limit_expl.explanation_en,
+            explanation_bn=limit_expl.explanation_bn,
+            explanation_hi=limit_expl.explanation_hi,
             expires_at=now + timedelta(seconds=proposal_ttl_seconds),
             created_at=now,
         )
@@ -235,6 +224,7 @@ def _create_proposal_record(
         opt=opt,
         buyers_by_id=buyers_by_id,
     )
+    explanations = build_deterministic_explanations(opt)
     proposal = RecoveryProposal(
         workspace_id=lot.workspace_id,
         harvest_lot_id=lot.id,
@@ -245,7 +235,9 @@ def _create_proposal_record(
         total_net_inr=opt.total_net_inr,
         fallback_remaining_kg=opt.fallback_remaining_kg,
         fallback_net_inr=opt.fallback_net_inr,
-        explanation_en=_build_deterministic_explanation_en(opt),
+        explanation_en=explanations.explanation_en,
+        explanation_bn=explanations.explanation_bn,
+        explanation_hi=explanations.explanation_hi,
         expires_at=exp_at,
         created_at=now,
     )

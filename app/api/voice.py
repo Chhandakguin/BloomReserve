@@ -2,19 +2,30 @@
 
 from __future__ import annotations
 
+import base64
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from sqlalchemy.orm import Session
 
 from app.api.errors import raise_http_from_voice_error
 from app.api.schemas import (
     HarvestVoiceDraftSchema,
     VoiceConfirmationAudioSchema,
     VoiceSTTExtractResponse,
+    VoiceTTSRequest,
+    VoiceTTSResponse,
 )
-from app.auth.dependencies import get_app_settings, require_farmer
+from app.auth.dependencies import (
+    assert_workspace_access,
+    get_app_settings,
+    require_farmer,
+)
 from app.auth.tokens import SessionContext
 from app.config import Settings
+from app.db.models import RecoveryProposal
+from app.db.session import get_db
+from app.optimizer import build_spoken_explanation_for_proposal
 from app.vision.rate_limit import SlidingWindowRateLimiter
 from app.voice import (
     GnaniVoiceClient,
@@ -22,7 +33,9 @@ from app.voice import (
     ProviderPacer,
     SarvamSTTClient,
     VoiceExtractionClient,
+    VoiceMalformedResponseError,
     VoiceOperationError,
+    VoiceProviderUnavailableError,
     VoiceRateLimitExceededError,
     VoiceSTTClient,
     VoiceTTSClient,
@@ -244,4 +257,126 @@ def voice_stt_extract(
         total_latency_ms=assessment.total_latency_ms,
         requires_farmer_confirmation=True,
         persisted=False,
+    )
+
+
+@router.post(
+    "/tts",
+    response_model=VoiceTTSResponse,
+    status_code=status.HTTP_200_OK,
+)
+def synthesize_voice_explanation(
+    request: Request,
+    payload: VoiceTTSRequest,
+    session_ctx: SessionContext = Depends(require_farmer),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+    rate_limiter: SlidingWindowRateLimiter = Depends(get_voice_rate_limiter),
+) -> VoiceTTSResponse:
+    """Synthesize authenticated Bengali (or Hindi) audio via Gnani Timbre v3 with text fallback (BR12)."""
+    full_text: str | None = payload.text
+    spoken_text: str | None = payload.text
+    if payload.proposal_id is not None:
+        proposal = db.get(RecoveryProposal, payload.proposal_id)
+        if proposal is None:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Recovery proposal not found",
+            )
+        try:
+            assert_workspace_access(session_ctx, proposal.workspace_id)
+        except HTTPException:
+            db.rollback()
+            raise
+        if payload.language == "hi-IN":
+            full_text = proposal.explanation_hi or proposal.explanation_en
+        else:
+            full_text = proposal.explanation_bn or proposal.explanation_en
+        spoken_text = build_spoken_explanation_for_proposal(
+            proposal, language=payload.language
+        )
+        # Release any DB read transaction strictly before external TTS I/O.
+        db.rollback()
+
+    assert full_text is not None and spoken_text is not None
+
+    try:
+        rate_limiter.check_and_record(
+            session_ctx.workspace_id,
+            max_requests=settings.voice_rate_limit_per_minute,
+            error_factory=lambda msg, retry: VoiceRateLimitExceededError(
+                msg, retry_after_seconds=retry
+            ),
+            limit_label="Voice TTS",
+        )
+    except VoiceOperationError as exc:
+        raise_http_from_voice_error(exc)
+
+    override_tts = request.app.dependency_overrides.get(get_tts_client)
+    tts_client = (
+        override_tts()
+        if override_tts is not None
+        else get_tts_client(request, settings)
+    )
+    if tts_client is None:
+        return VoiceTTSResponse(
+            proposal_id=payload.proposal_id,
+            language=payload.language,
+            text=full_text,
+            spoken_text=spoken_text,
+            tts_status="unavailable",
+            fallback_to_text=True,
+            fallback_reason="tts_disabled",
+            audio=None,
+        )
+
+    try:
+        tts_res = tts_client.synthesize_speech(
+            spoken_text,
+            language=payload.language,
+            container=payload.container,
+            timeout_seconds=settings.voice_tts_timeout_seconds,
+        )
+    except VoiceMalformedResponseError:
+        return VoiceTTSResponse(
+            proposal_id=payload.proposal_id,
+            language=payload.language,
+            text=full_text,
+            spoken_text=spoken_text,
+            tts_status="unavailable",
+            fallback_to_text=True,
+            fallback_reason="malformed_tts_audio",
+            audio=None,
+        )
+    except VoiceOperationError:
+        return VoiceTTSResponse(
+            proposal_id=payload.proposal_id,
+            language=payload.language,
+            text=full_text,
+            spoken_text=spoken_text,
+            tts_status="unavailable",
+            fallback_to_text=True,
+            fallback_reason="provider_unavailable",
+            audio=None,
+        )
+
+    return VoiceTTSResponse(
+        proposal_id=payload.proposal_id,
+        language=payload.language,
+        text=full_text,
+        spoken_text=spoken_text,
+        tts_status="ok",
+        fallback_to_text=False,
+        fallback_reason=None,
+        audio=VoiceConfirmationAudioSchema(
+            mime_type=tts_res.mime_type,
+            container=tts_res.container,  # type: ignore[arg-type]
+            audio_base64=base64.b64encode(tts_res.audio_bytes).decode("ascii"),
+            byte_length=len(tts_res.audio_bytes),
+            provider_name=tts_res.provider_name,
+            provider_model=tts_res.provider_model,
+            voice=tts_res.voice,
+            latency_ms=tts_res.latency_ms,
+        ),
     )

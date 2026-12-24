@@ -511,3 +511,39 @@ class VoiceSTTExtractResponse(BaseModel):
     total_latency_ms: float
     requires_farmer_confirmation: Literal[True] = True
     persisted: Literal[False] = False
+
+
+class VoiceTTSRequest(BaseModel):
+    """Request contract for `POST /api/voice/tts` (BR12 Bengali/Hindi audio with text fallback)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proposal_id: uuid.UUID | None = None
+    text: str | None = Field(default=None, max_length=2000)
+    language: Literal["bn-IN", "hi-IN"] = "bn-IN"
+    container: Literal["mp3", "wav"] = "mp3"
+
+    @model_validator(mode="after")
+    def _validate_exclusive_source(self) -> VoiceTTSRequest:
+        cleaned = self.text.strip() if self.text is not None else None
+        if self.text is not None and not cleaned:
+            raise ValueError("text must be non-empty when provided.")
+        self.text = cleaned
+        if self.proposal_id is not None and self.text is not None:
+            raise ValueError("Provide either `proposal_id` or `text`, not both.")
+        if self.proposal_id is None and self.text is None:
+            raise ValueError("Provide either `proposal_id` or non-empty `text`.")
+        return self
+
+
+class VoiceTTSResponse(BaseModel):
+    """Response contract for `POST /api/voice/tts` with guaranteed text fallback."""
+
+    proposal_id: uuid.UUID | None = None
+    language: Literal["bn-IN", "hi-IN"]
+    text: str
+    spoken_text: str
+    tts_status: Literal["ok", "unavailable"]
+    fallback_to_text: bool
+    fallback_reason: str | None = None
+    audio: VoiceConfirmationAudioSchema | None = None
