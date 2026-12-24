@@ -8,6 +8,9 @@ import { icons } from "../icons.js";
 
 export function renderInspection(state) {
   const d = getDict(state.lang);
+  if (!state.session || state.session.role !== "farmer") {
+    return `<section class="rounded-xl bg-surface-container p-6 font-body text-body-md text-on-surface">${esc(d.sessionExpiredBanner)}</section>`;
+  }
   const lots = state.harvests || [];
   const selectedLot = lots.find((l) => l.id === state.inspectLotId) || lots[0] || null;
   const imgState = state.inspectImage;

@@ -186,6 +186,9 @@ function renderProposalBody(state, prop, lot, d, policy) {
 
 export function renderHome(state) {
   const d = getDict(state.lang);
+  if (!state.session || state.session.role !== "farmer") {
+    return `<section class="rounded-xl bg-surface-container p-6 font-body text-body-md text-on-surface">${esc(d.buyerSub)}</section>`;
+  }
   const lots = state.harvests || [];
 
   // 03 Empty Farmer Home

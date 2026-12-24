@@ -178,12 +178,26 @@ function openDraftDb() {
   });
 }
 
-export async function saveOfflineDraft(draft) {
+export async function saveOfflineDraft(workspaceId, draft) {
+  let wsId = workspaceId;
+  let draftObj = draft;
+  if (typeof workspaceId === "object" && workspaceId !== null && draft === undefined) {
+    draftObj = workspaceId;
+    wsId = draftObj.workspace_id;
+  }
+  if (!isSafeStorageKey(wsId)) {
+    throw new Error("Cannot save offline draft without a verified workspace ID.");
+  }
   const record = {
-    ...draft,
-    client_request_id: draft.client_request_id || crypto.randomUUID(),
+    ...draftObj,
+    workspace_id: wsId,
+    client_request_id: (draftObj && draftObj.client_request_id) || crypto.randomUUID(),
     saved_at: new Date().toISOString(),
-    sync_status: draft.sync_status || "local_draft_unconfirmed",
+    sync_status: (draftObj && draftObj.sync_status) || "local_draft_unconfirmed",
+    submitted_payload:
+      draftObj && draftObj.submitted_payload && typeof draftObj.submitted_payload === "object"
+        ? { ...draftObj.submitted_payload }
+        : null,
   };
   const db = await openDraftDb();
   return new Promise((resolve, reject) => {
@@ -200,7 +214,8 @@ export async function saveOfflineDraft(draft) {
   });
 }
 
-export async function listOfflineDrafts() {
+export async function listOfflineDrafts(workspaceId) {
+  if (!isSafeStorageKey(workspaceId)) return [];
   try {
     const db = await openDraftDb();
     return await new Promise((resolve, reject) => {
@@ -209,8 +224,11 @@ export async function listOfflineDrafts() {
       req.onsuccess = () => {
         db.close();
         const rows = Array.isArray(req.result) ? req.result : [];
-        rows.sort((a, b) => String(b.saved_at || "").localeCompare(String(a.saved_at || "")));
-        resolve(rows);
+        const scoped = rows.filter(
+          (row) => row && typeof row === "object" && String(row.workspace_id) === String(workspaceId)
+        );
+        scoped.sort((a, b) => String(b.saved_at || "").localeCompare(String(a.saved_at || "")));
+        resolve(scoped);
       };
       req.onerror = () => {
         db.close();
@@ -222,13 +240,20 @@ export async function listOfflineDrafts() {
   }
 }
 
-export async function deleteOfflineDraft(clientRequestId) {
-  if (!clientRequestId) return;
+export async function deleteOfflineDraft(workspaceId, clientRequestId) {
+  if (!isSafeStorageKey(workspaceId) || !clientRequestId) return;
   try {
     const db = await openDraftDb();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(DRAFT_STORE, "readwrite");
-      tx.objectStore(DRAFT_STORE).delete(clientRequestId);
+      const store = tx.objectStore(DRAFT_STORE);
+      const getReq = store.get(clientRequestId);
+      getReq.onsuccess = () => {
+        const existing = getReq.result;
+        if (existing && String(existing.workspace_id) === String(workspaceId)) {
+          store.delete(clientRequestId);
+        }
+      };
       tx.oncomplete = () => {
         db.close();
         resolve();

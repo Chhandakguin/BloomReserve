@@ -8,7 +8,11 @@ import { icons } from "../icons.js";
 
 export function renderSettings(state, ctx) {
   const d = getDict(state.lang);
-  const drafts = state.offlineDrafts || [];
+  const isFarmer = Boolean(state.session && state.session.role === "farmer");
+  const wsId = state.session && state.session.workspace_id;
+  const drafts = isFarmer
+    ? (state.offlineDrafts || []).filter((dr) => dr && String(dr.workspace_id) === String(wsId))
+    : [];
   const online = ctx.isOnline();
 
   return `<div class="flex flex-col gap-6">
@@ -72,23 +76,31 @@ export function renderSettings(state, ctx) {
       </div>
 
       ${
-        drafts.length === 0
-          ? `<p class="font-label text-label-sm text-on-surface">${esc(d.noDrafts)}</p>`
-          : drafts
-              .map(
-                (draft) => `<div class="rounded-lg bg-surface p-3 flex flex-col gap-2">
+        !isFarmer
+          ? ""
+          : drafts.length === 0
+            ? `<p class="font-label text-label-sm text-on-surface">${esc(d.noDrafts)}</p>`
+            : drafts
+                .map((draft) => {
+                  const isAmbiguous = draft.sync_status === "ambiguous_unconfirmed" && draft.submitted_payload;
+                  const display = isAmbiguous ? draft.submitted_payload : draft;
+                  return `<div class="rounded-lg bg-surface p-3 flex flex-col gap-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-label text-label-md font-semibold text-on-surface">${esc(tFlower(state.lang, draft.flower_type))} — ${esc(fmtKg(draft.total_kg))}</span>
-                    <span class="px-2 py-0.5 rounded-full bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain font-label text-label-sm">${esc(d.draftUnconfirmed)}</span>
+                    <span class="font-label text-label-md font-semibold text-on-surface">${esc(tFlower(state.lang, display.flower_type))} — ${esc(fmtKg(display.total_kg))}</span>
+                    <span class="px-2 py-0.5 rounded-full bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain font-label text-label-sm">${esc(isAmbiguous ? d.draftAmbiguous : d.draftUnconfirmed)}</span>
                   </div>
-                  <span class="font-label text-label-sm text-on-surface-variant">${esc(draft.district || "—")} • ${esc(fmtTime(draft.saved_at))}</span>
+                  <span class="font-label text-label-sm text-on-surface-variant">${esc(display.district || "—")} • ${esc(fmtTime(draft.saved_at))}</span>
                   <div class="flex flex-wrap gap-2">
-                    <button type="button" data-action="submit-draft" data-draft-id="${esc(draft.client_request_id)}" class="min-h-[48px] px-3.5 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.submitDraft)}</button>
+                    ${
+                      isAmbiguous
+                        ? `<button type="button" data-action="retry-ambiguous-draft" data-draft-id="${esc(draft.client_request_id)}" class="min-h-[48px] px-3.5 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.retryExactSubmit)}</button>`
+                        : `<button type="button" data-action="submit-draft" data-draft-id="${esc(draft.client_request_id)}" class="min-h-[48px] px-3.5 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.submitDraft)}</button>`
+                    }
                     <button type="button" data-action="delete-draft" data-draft-id="${esc(draft.client_request_id)}" class="min-h-[48px] px-3.5 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.deleteDraft)}</button>
                   </div>
-                </div>`
-              )
-              .join("")
+                </div>`;
+                })
+                .join("")
       }
     </section>
 

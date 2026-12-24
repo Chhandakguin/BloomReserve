@@ -56,6 +56,19 @@ const ROUTES = new Set([
   "audit",
   "settings",
 ]);
+const FARMER_ONLY_ROUTES = new Set(["home", "voice", "inspect", "audit"]);
+const AUTH_REQUIRED_ROUTES = new Set(["home", "voice", "inspect", "harvests", "buyer", "audit"]);
+
+function resolveAllowedRoute(requested) {
+  const safe = ROUTES.has(requested) ? requested : "welcome";
+  if (!state.session) {
+    return AUTH_REQUIRED_ROUTES.has(safe) ? "welcome" : safe;
+  }
+  if (state.session.role === "buyer" && FARMER_ONLY_ROUTES.has(safe)) {
+    return "buyer";
+  }
+  return safe;
+}
 
 function blankHarvestForm() {
   return {
@@ -92,6 +105,11 @@ const state = {
   confirmCancelOrderId: null,
   hoTab: "harvests",
   harvestForm: blankHarvestForm(),
+  editingDraftId: null,
+  pendingHarvestSubmission: null,
+  orderFormDrafts: {},
+  buyerCreateDraft: null,
+  buyerEditDrafts: {},
   voiceResult: null,
   voiceRecording: false,
   voiceSeconds: 0,
@@ -112,6 +130,9 @@ const state = {
 
 let activeRecorder = null;
 let workspaceReqSeq = 0;
+let voiceReqSeq = 0;
+let inspectReqSeq = 0;
+let buyerReqSeq = 0;
 // Audio playback token is strictly separated from per-proposal status evidence & mutations.
 let audioPlaySeq = 0;
 let proposalExpiryTimer = null;
@@ -358,7 +379,7 @@ function isOnline() {
 }
 
 function navigate(route, { pushHash = true } = {}) {
-  const safeRoute = ROUTES.has(route) ? route : "welcome";
+  const safeRoute = resolveAllowedRoute(route);
   state.route = safeRoute;
   if (pushHash && window.location.hash !== `#${safeRoute}`) {
     window.location.hash = `#${safeRoute}`;
@@ -370,10 +391,51 @@ function navigate(route, { pushHash = true } = {}) {
 
 function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   workspaceReqSeq += 1;
+  voiceReqSeq += 1;
+  inspectReqSeq += 1;
+  buyerReqSeq += 1;
+  if (activeRecorder) {
+    try {
+      activeRecorder.cancel();
+    } catch {
+      // Ignore recorder cleanup errors.
+    }
+    activeRecorder = null;
+  }
+  state.voiceRecording = false;
+  state.voiceSeconds = 0;
+  if (state.inspectImage && state.inspectImage.previewUrl) {
+    try {
+      URL.revokeObjectURL(state.inspectImage.previewUrl);
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+  state.inspectImage = null;
+  state.inspectResult = null;
+  state.inspectLotId = null;
+  state.voiceResult = null;
+  state.harvestForm = blankHarvestForm();
+  state.editingDraftId = null;
+  state.pendingHarvestSubmission = null;
+  state.lastCreatedLotId = null;
+  state.offlineDrafts = [];
+  state.orderFormDrafts = {};
+  state.buyerCreateDraft = null;
+  state.buyerEditDrafts = {};
   state.harvests = [];
   state.buyers = [];
   state.orders = [];
+  state.selectedLotId = null;
   state.confirmCancelOrderId = null;
+  state.errors.voice = null;
+  state.errors.harvestForm = null;
+  state.errors.inspect = null;
+  state.notices.harvestForm = null;
+  state.busy.voice = false;
+  state.busy.inspect = false;
+  state.busy.compress = false;
+  state.busy.harvestSave = false;
   if (clearWorkspaceId) {
     recoveryStore.clearWorkspace(clearWorkspaceId);
     const prefix = `${clearWorkspaceId}::`;
@@ -456,7 +518,11 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
 }
 
 async function refreshDrafts() {
-  state.offlineDrafts = await listOfflineDrafts();
+  if (!state.session || state.session.role !== "farmer" || !state.session.workspace_id) {
+    state.offlineDrafts = [];
+    return;
+  }
+  state.offlineDrafts = await listOfflineDrafts(state.session.workspace_id);
 }
 
 function renderShell(innerHtml) {
@@ -478,7 +544,7 @@ function renderShell(innerHtml) {
   return `<div class="min-h-screen max-w-md md:max-w-3xl lg:max-w-5xl mx-auto flex flex-col relative">
     <header class="sticky top-0 z-20 bg-surface border-b border-outline/25 px-4 md:px-6 py-3 flex flex-col gap-2">
       <div class="flex items-center justify-between gap-2">
-        <button type="button" data-action="nav" data-route="home" class="flex items-center gap-2.5 text-left min-h-[48px]">
+        <button type="button" data-action="nav" data-route="${isFarmer ? "home" : "buyer"}" class="flex items-center gap-2.5 text-left min-h-[48px]">
           ${logoSvg("w-8 h-8 text-primary shrink-0", "fill-surface")}
           <span>
             <span class="font-display text-title-md text-primary leading-tight block">${esc(d.brand)}</span>
@@ -518,8 +584,8 @@ function renderShell(innerHtml) {
       ${innerHtml}
     </main>
 
-    <nav aria-label="Primary navigation" class="fixed bottom-0 left-0 right-0 max-w-md md:max-w-3xl lg:max-w-5xl mx-auto z-20 bg-surface-container border-t border-outline/40 grid grid-cols-4">
-      ${navBtn("home", "", icons.home(), d.navHome, state.route === "home" || state.route === "audit")}
+    <nav aria-label="Primary navigation" class="fixed bottom-0 left-0 right-0 max-w-md md:max-w-3xl lg:max-w-5xl mx-auto z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
+      ${isFarmer ? navBtn("home", "", icons.home(), d.navHome, state.route === "home" || state.route === "audit") : ""}
       ${navBtn("harvests", "harvests", icons.flower(), d.navHarvests, state.route === "harvests" && state.hoTab !== "orders")}
       ${navBtn("harvests", "orders", icons.orders(), d.navOrders, state.route === "harvests" && state.hoTab === "orders")}
       ${navBtn("buyer", "", icons.shield(), d.navBuyer, state.route === "buyer")}
@@ -531,6 +597,7 @@ const ctx = { isOnline };
 
 function render() {
   document.documentElement.lang = state.lang;
+  state.route = resolveAllowedRoute(state.route);
   syncActiveProposalView();
   let body = "";
   switch (state.route) {
@@ -600,13 +667,42 @@ function bindDynamicInputs() {
   if (galleryInput) galleryInput.addEventListener("change", handleInspectFilePick);
 
   const buyerCreateForm = document.getElementById("buyer-create-form");
-  if (buyerCreateForm) buyerCreateForm.addEventListener("submit", handleBuyerCreate);
+  if (buyerCreateForm) {
+    const syncBuyerCreate = (ev) => {
+      const target = ev.target;
+      if (!target || !target.name) return;
+      if (!state.buyerCreateDraft) state.buyerCreateDraft = {};
+      state.buyerCreateDraft[target.name] = target.type === "checkbox" ? Boolean(target.checked) : target.value;
+    };
+    buyerCreateForm.addEventListener("input", syncBuyerCreate);
+    buyerCreateForm.addEventListener("change", syncBuyerCreate);
+    buyerCreateForm.addEventListener("submit", handleBuyerCreate);
+  }
 
   document.querySelectorAll(".buyer-edit-form").forEach((form) => {
+    const buyerId = form.getAttribute("data-buyer-id");
+    const syncBuyerEdit = (ev) => {
+      const target = ev.target;
+      if (!buyerId || !target || !target.name) return;
+      if (!state.buyerEditDrafts[buyerId]) state.buyerEditDrafts[buyerId] = {};
+      state.buyerEditDrafts[buyerId][target.name] =
+        target.type === "checkbox" ? Boolean(target.checked) : target.value;
+    };
+    form.addEventListener("input", syncBuyerEdit);
+    form.addEventListener("change", syncBuyerEdit);
     form.addEventListener("submit", handleBuyerUpdate);
   });
 
   document.querySelectorAll(".place-order-form").forEach((form) => {
+    const lotId = form.getAttribute("data-lot-id");
+    const syncOrderDraft = (ev) => {
+      const target = ev.target;
+      if (!lotId || !target || !target.name) return;
+      if (!state.orderFormDrafts[lotId]) state.orderFormDrafts[lotId] = {};
+      state.orderFormDrafts[lotId][target.name] = target.value;
+    };
+    form.addEventListener("input", syncOrderDraft);
+    form.addEventListener("change", syncOrderDraft);
     form.addEventListener("submit", handlePlaceOrder);
   });
 }
@@ -633,6 +729,7 @@ async function handleStartDemoSession() {
     state.lastCancelledByBuyer = false;
     state.lastCancelledLotId = null;
     clearRoleScopedMemory({ clearWorkspaceId: prevWsId && prevWsId !== res.workspace_id ? prevWsId : null });
+    await refreshDrafts();
     await loadWorkspaceData();
     navigate(state.onboarded ? "home" : "onboarding");
   } catch (err) {
@@ -658,8 +755,15 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
       expires_at: res.expires_at,
     };
     clearRoleScopedMemory();
+    await refreshDrafts();
     await loadWorkspaceData({ targetLotId });
-    if (goHome) navigate("home");
+    if (res.role === "buyer") {
+      navigate("buyer");
+    } else if (goHome) {
+      navigate("home");
+    } else {
+      navigate(resolveAllowedRoute(state.route));
+    }
   } catch (err) {
     state.errors.buyer = err.message || "Could not switch role.";
   } finally {
@@ -669,7 +773,22 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
 }
 
 async function handleVoiceStart() {
+  if (!state.session || state.session.role !== "farmer") return;
+  if (activeRecorder) {
+    try {
+      activeRecorder.cancel();
+    } catch {
+      // Ignore cleanup errors.
+    }
+    activeRecorder = null;
+  }
+  // P3-04: Starting a new recording begins an independent draft with a fresh UUID.
+  state.harvestForm = blankHarvestForm();
+  state.editingDraftId = null;
+  state.pendingHarvestSubmission = null;
   state.errors.voice = null;
+  state.errors.harvestForm = null;
+  state.notices.harvestForm = null;
   state.voiceResult = null;
   try {
     activeRecorder = await startAudioRecording({
@@ -706,8 +825,17 @@ async function handleVoiceStop() {
 }
 
 async function handleVoiceUpload(blob, filename) {
+  if (!state.session || state.session.role !== "farmer") return;
+  const vSeq = ++voiceReqSeq;
+  const wsId = state.session.workspace_id;
+  // P3-04: Every new voice extraction starts a fresh, independent draft with a new client_request_id.
+  state.harvestForm = blankHarvestForm();
+  state.editingDraftId = null;
+  state.pendingHarvestSubmission = null;
   state.busy.voice = true;
   state.errors.voice = null;
+  state.errors.harvestForm = null;
+  state.notices.harvestForm = null;
   state.voiceResult = null;
   render();
   try {
@@ -716,23 +844,48 @@ async function handleVoiceUpload(blob, filename) {
       includeTts: state.audioEnabled,
       ttsContainer: "mp3",
     });
+    if (
+      vSeq !== voiceReqSeq ||
+      !state.session ||
+      state.session.role !== "farmer" ||
+      String(state.session.workspace_id) !== String(wsId)
+    ) {
+      return;
+    }
     state.voiceResult = res;
     const draft = res.draft || {};
-    if (draft.flower_type) state.harvestForm.flower_type = draft.flower_type;
-    if (draft.total_kg !== null && draft.total_kg !== undefined) state.harvestForm.total_kg = String(draft.total_kg);
-    if (draft.storage_condition) state.harvestForm.storage_condition = draft.storage_condition;
-    if (draft.district) state.harvestForm.district = draft.district;
-    if (draft.min_acceptable_price_per_kg !== null && draft.min_acceptable_price_per_kg !== undefined) {
-      state.harvestForm.min_acceptable_price_per_kg = String(draft.min_acceptable_price_per_kg);
+    const fresh = blankHarvestForm();
+    if (draft.flower_type) fresh.flower_type = draft.flower_type;
+    if (draft.total_kg !== null && draft.total_kg !== undefined && String(draft.total_kg).trim() !== "") {
+      fresh.total_kg = String(draft.total_kg);
     }
-    if (draft.fallback_net_per_kg !== null && draft.fallback_net_per_kg !== undefined) {
-      state.harvestForm.fallback_net_per_kg = String(draft.fallback_net_per_kg);
+    if (draft.storage_condition) fresh.storage_condition = draft.storage_condition;
+    if (draft.district !== null && draft.district !== undefined && String(draft.district).trim() !== "") {
+      fresh.district = String(draft.district);
     }
+    if (
+      draft.min_acceptable_price_per_kg !== null &&
+      draft.min_acceptable_price_per_kg !== undefined &&
+      String(draft.min_acceptable_price_per_kg).trim() !== ""
+    ) {
+      fresh.min_acceptable_price_per_kg = String(draft.min_acceptable_price_per_kg);
+    }
+    if (
+      draft.fallback_net_per_kg !== null &&
+      draft.fallback_net_per_kg !== undefined &&
+      String(draft.fallback_net_per_kg).trim() !== ""
+    ) {
+      fresh.fallback_net_per_kg = String(draft.fallback_net_per_kg);
+    }
+    state.harvestForm = fresh;
   } catch (err) {
+    if (vSeq !== voiceReqSeq) return;
     state.errors.voice = err.message || "Voice extraction failed. Fill manually below.";
   } finally {
-    state.busy.voice = false;
-    render();
+    if (vSeq === voiceReqSeq) {
+      state.busy.voice = false;
+      render();
+    }
   }
 }
 
@@ -753,46 +906,45 @@ function validateHarvestForm(f) {
   return null;
 }
 
-async function handleHarvestSubmit(ev) {
-  ev.preventDefault();
+async function submitHarvestPayload(payload) {
   const d = getDict(state.lang);
-  const f = state.harvestForm;
-  const valErr = validateHarvestForm(f);
-  if (valErr) {
-    state.errors.harvestForm = valErr;
-    state.notices.harvestForm = null;
-    render();
-    return;
-  }
+  const wsId = state.session && state.session.workspace_id;
+  if (!state.session || state.session.role !== "farmer" || !wsId) return;
 
   state.busy.harvestSave = true;
   state.errors.harvestForm = null;
   state.notices.harvestForm = null;
   render();
   try {
-    const payload = {
-      client_request_id: f.client_request_id || crypto.randomUUID(),
-      flower_type: f.flower_type,
-      total_kg: String(f.total_kg).trim(),
-      storage_condition: f.storage_condition,
-      district: String(f.district).trim(),
-      min_acceptable_price_per_kg: String(f.min_acceptable_price_per_kg).trim(),
-      fallback_net_per_kg: String(f.fallback_net_per_kg === "" ? "0.00" : f.fallback_net_per_kg).trim(),
-    };
     const lot = await api.createHarvest(payload);
+    if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     state.lastCreatedLotId = lot.id;
     state.selectedLotId = lot.id;
     state.inspectLotId = lot.id;
     state.notices.harvestForm = d.harvestSavedMsg;
-    await deleteOfflineDraft(payload.client_request_id);
+    state.pendingHarvestSubmission = null;
+    state.editingDraftId = null;
+    state.harvestForm = blankHarvestForm();
+    await deleteOfflineDraft(wsId, payload.client_request_id);
     await refreshDrafts();
     await loadWorkspaceData();
-    state.harvestForm = blankHarvestForm();
   } catch (err) {
+    if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     if (err instanceof ApiError && err.networkError) {
-      await saveOfflineDraft({ ...f });
+      // P3-07: Preserve exact submitted payload & UUID on ambiguous network failure for idempotent replay.
+      const immutablePayload = { ...payload };
+      await saveOfflineDraft(wsId, {
+        ...immutablePayload,
+        sync_status: "ambiguous_unconfirmed",
+        submitted_payload: immutablePayload,
+      });
+      state.pendingHarvestSubmission = {
+        client_request_id: immutablePayload.client_request_id,
+        submitted_payload: immutablePayload,
+      };
+      state.harvestForm = { ...immutablePayload };
       await refreshDrafts();
-      state.errors.harvestForm = `${err.message} ${d.draftSavedMsg}`;
+      state.errors.harvestForm = `${err.message} ${d.ambiguousDraftNotice}`;
     } else {
       state.errors.harvestForm = err.message || "Could not save harvest.";
     }
@@ -802,40 +954,109 @@ async function handleHarvestSubmit(ev) {
   }
 }
 
+async function handleHarvestSubmit(ev) {
+  ev.preventDefault();
+  if (!state.session || state.session.role !== "farmer") return;
+
+  if (state.pendingHarvestSubmission && state.pendingHarvestSubmission.submitted_payload) {
+    await submitHarvestPayload(state.pendingHarvestSubmission.submitted_payload);
+    return;
+  }
+
+  const f = state.harvestForm;
+  const valErr = validateHarvestForm(f);
+  if (valErr) {
+    state.errors.harvestForm = valErr;
+    state.notices.harvestForm = null;
+    render();
+    return;
+  }
+
+  const payload = {
+    client_request_id: f.client_request_id || crypto.randomUUID(),
+    flower_type: f.flower_type,
+    total_kg: String(f.total_kg).trim(),
+    storage_condition: f.storage_condition,
+    district: String(f.district).trim(),
+    min_acceptable_price_per_kg: String(f.min_acceptable_price_per_kg).trim(),
+    fallback_net_per_kg: String(f.fallback_net_per_kg === "" ? "0.00" : f.fallback_net_per_kg).trim(),
+  };
+  await submitHarvestPayload(payload);
+}
+
 async function handleSaveDraftOffline() {
   const d = getDict(state.lang);
-  await saveOfflineDraft({ ...state.harvestForm });
+  const wsId = state.session && state.session.workspace_id;
+  if (!state.session || state.session.role !== "farmer" || !wsId) return;
+  if (state.pendingHarvestSubmission) return;
+
+  // P3-07: Separate "edit draft" from "new harvest" so saving a second draft never overwrites the first.
+  const isEditing =
+    state.editingDraftId && String(state.editingDraftId) === String(state.harvestForm.client_request_id);
+  const draftId = isEditing ? state.editingDraftId : state.harvestForm.client_request_id || crypto.randomUUID();
+
+  await saveOfflineDraft(wsId, {
+    ...state.harvestForm,
+    client_request_id: draftId,
+    sync_status: "local_draft_unconfirmed",
+    submitted_payload: null,
+  });
   await refreshDrafts();
+  // Assign a fresh UUID for the next new harvest so subsequent edits/saves cannot overwrite this draft.
+  if (!isEditing) {
+    state.harvestForm = { ...state.harvestForm, client_request_id: crypto.randomUUID() };
+  }
+  state.editingDraftId = null;
   state.notices.harvestForm = d.draftSavedMsg;
   state.errors.harvestForm = null;
   render();
 }
 
 async function handleInspectFilePick(ev) {
+  if (!state.session || state.session.role !== "farmer") return;
   const file = ev.target.files && ev.target.files[0];
   if (!file) return;
+  const iSeq = ++inspectReqSeq;
+  const wsId = state.session.workspace_id;
   state.busy.compress = true;
   state.errors.inspect = null;
   state.inspectResult = null;
   if (state.inspectImage && state.inspectImage.previewUrl) {
     URL.revokeObjectURL(state.inspectImage.previewUrl);
   }
+  state.inspectImage = null;
   render();
   try {
-    state.inspectImage = await compressImageToJpeg(file, { maxDim: 1280, quality: 0.82 });
+    const compressed = await compressImageToJpeg(file, { maxDim: 1280, quality: 0.82 });
+    if (
+      iSeq !== inspectReqSeq ||
+      !state.session ||
+      state.session.role !== "farmer" ||
+      String(state.session.workspace_id) !== String(wsId)
+    ) {
+      if (compressed && compressed.previewUrl) URL.revokeObjectURL(compressed.previewUrl);
+      return;
+    }
+    state.inspectImage = compressed;
   } catch (err) {
+    if (iSeq !== inspectReqSeq) return;
     state.errors.inspect = err.message || "Could not read or compress selected image.";
     state.inspectImage = null;
   } finally {
-    state.busy.compress = false;
-    render();
+    if (iSeq === inspectReqSeq) {
+      state.busy.compress = false;
+      render();
+    }
   }
 }
 
 async function handleRunInspection() {
+  if (!state.session || state.session.role !== "farmer") return;
   const lots = state.harvests || [];
   const lot = lots.find((l) => l.id === state.inspectLotId) || lots[0];
   if (!lot || !state.inspectImage) return;
+  const iSeq = ++inspectReqSeq;
+  const wsId = state.session.workspace_id;
 
   state.busy.inspect = true;
   state.errors.inspect = null;
@@ -847,13 +1068,24 @@ async function handleRunInspection() {
       state.inspectImage.filename,
       lot.version
     );
+    if (
+      iSeq !== inspectReqSeq ||
+      !state.session ||
+      state.session.role !== "farmer" ||
+      String(state.session.workspace_id) !== String(wsId)
+    ) {
+      return;
+    }
     state.inspectResult = res;
     await loadWorkspaceData();
   } catch (err) {
+    if (iSeq !== inspectReqSeq) return;
     state.errors.inspect = err.message || "Inspection failed.";
   } finally {
-    state.busy.inspect = false;
-    render();
+    if (iSeq === inspectReqSeq) {
+      state.busy.inspect = false;
+      render();
+    }
   }
 }
 
@@ -887,6 +1119,7 @@ async function handleBuyerCreate(ev) {
     });
     state.notices.buyer = "Standing demand created.";
     state.lastCancelledByBuyer = false;
+    state.buyerCreateDraft = null;
     await loadWorkspaceData();
   } catch (err) {
     state.errors.buyer = err.message || "Could not create standing demand.";
@@ -912,6 +1145,7 @@ async function handleBuyerUpdate(ev) {
       is_active: fd.get("is_active") === "on",
     });
     state.notices.buyer = "Standing demand updated.";
+    delete state.buyerEditDrafts[buyerId];
     await loadWorkspaceData();
   } catch (err) {
     state.errors.buyer = err.message || "Could not update buyer.";
@@ -926,10 +1160,18 @@ async function handlePlaceOrder(ev) {
   const form = ev.currentTarget;
   const lotId = form.getAttribute("data-lot-id");
   const lotVersion = Number(form.getAttribute("data-lot-version"));
+  const draft = (state.orderFormDrafts && state.orderFormDrafts[lotId]) || {};
   const selectEl = form.querySelector("select[name='buyer_id']");
-  const selectedOpt = selectEl && selectEl.options[selectEl.selectedIndex];
-  const buyerVersion = selectedOpt ? Number(selectedOpt.getAttribute("data-buyer-version")) : null;
-  const qty = String(form.querySelector("input[name='quantity_kg']").value || "").trim();
+  const buyerId = (selectEl && selectEl.value) || draft.buyer_id || "";
+  const selectedOpt = selectEl && selectEl.options && selectEl.options[selectEl.selectedIndex];
+  const matchedBuyer = (state.buyers || []).find((b) => String(b.id) === String(buyerId));
+  const buyerVersion = matchedBuyer
+    ? Number(matchedBuyer.version)
+    : selectedOpt
+      ? Number(selectedOpt.getAttribute("data-buyer-version"))
+      : null;
+  const qtyInput = form.querySelector("input[name='quantity_kg']");
+  const qty = String((qtyInput ? qtyInput.value : draft.quantity_kg) || "").trim();
 
   state.busy.order = true;
   state.errors.buyer = null;
@@ -938,11 +1180,12 @@ async function handlePlaceOrder(ev) {
   try {
     await api.createOrder({
       harvest_lot_id: lotId,
-      buyer_id: selectEl.value,
+      buyer_id: buyerId,
       quantity_kg: qty,
       expected_lot_version: Number.isFinite(lotVersion) ? lotVersion : null,
       expected_buyer_version: Number.isFinite(buyerVersion) ? buyerVersion : null,
     });
+    delete state.orderFormDrafts[lotId];
     state.notices.buyer = `Platform order placed (${qty} kg).`;
     state.lastCancelledByBuyer = false;
     await loadWorkspaceData();
@@ -1411,31 +1654,75 @@ appEl.addEventListener("click", async (ev) => {
         }
       }
       break;
+    case "new-harvest-form":
+      state.harvestForm = blankHarvestForm();
+      state.editingDraftId = null;
+      state.pendingHarvestSubmission = null;
+      state.voiceResult = null;
+      state.errors.voice = null;
+      state.errors.harvestForm = null;
+      state.notices.harvestForm = null;
+      render();
+      break;
     case "save-draft-offline":
       await handleSaveDraftOffline();
       break;
     case "submit-draft": {
+      const wsId = state.session && state.session.workspace_id;
+      if (!state.session || state.session.role !== "farmer" || !wsId) break;
       const draftId = btn.getAttribute("data-draft-id");
-      const draft = state.offlineDrafts.find((x) => x.client_request_id === draftId);
+      const draft = state.offlineDrafts.find(
+        (x) => x.client_request_id === draftId && String(x.workspace_id) === String(wsId)
+      );
       if (draft) {
-        state.harvestForm = {
-          client_request_id: draft.client_request_id,
-          flower_type: draft.flower_type || "marigold",
-          total_kg: draft.total_kg || "",
-          storage_condition: draft.storage_condition || "shaded",
-          district: draft.district || "",
-          min_acceptable_price_per_kg: draft.min_acceptable_price_per_kg || "",
-          fallback_net_per_kg: draft.fallback_net_per_kg || "0.00",
-        };
+        if (draft.sync_status === "ambiguous_unconfirmed" && draft.submitted_payload) {
+          state.pendingHarvestSubmission = {
+            client_request_id: draft.client_request_id,
+            submitted_payload: { ...draft.submitted_payload },
+          };
+          state.editingDraftId = null;
+          state.harvestForm = { ...draft.submitted_payload };
+        } else {
+          state.pendingHarvestSubmission = null;
+          state.editingDraftId = draft.client_request_id;
+          state.harvestForm = {
+            client_request_id: draft.client_request_id,
+            flower_type: draft.flower_type || "marigold",
+            total_kg: draft.total_kg || "",
+            storage_condition: draft.storage_condition || "shaded",
+            district: draft.district || "",
+            min_acceptable_price_per_kg: draft.min_acceptable_price_per_kg || "",
+            fallback_net_per_kg: draft.fallback_net_per_kg || "0.00",
+          };
+        }
         navigate("voice");
       }
       break;
     }
-    case "delete-draft":
-      await deleteOfflineDraft(btn.getAttribute("data-draft-id"));
+    case "retry-ambiguous-draft": {
+      const wsId = state.session && state.session.workspace_id;
+      if (!state.session || state.session.role !== "farmer" || !wsId) break;
+      const draftId = btn.getAttribute("data-draft-id");
+      const draft = state.offlineDrafts.find(
+        (x) =>
+          x.client_request_id === draftId &&
+          String(x.workspace_id) === String(wsId) &&
+          x.submitted_payload &&
+          typeof x.submitted_payload === "object"
+      );
+      if (draft) {
+        await submitHarvestPayload({ ...draft.submitted_payload });
+      }
+      break;
+    }
+    case "delete-draft": {
+      const wsId = state.session && state.session.workspace_id;
+      if (!state.session || state.session.role !== "farmer" || !wsId) break;
+      await deleteOfflineDraft(wsId, btn.getAttribute("data-draft-id"));
       await refreshDrafts();
       render();
       break;
+    }
     case "run-inspection":
       await handleRunInspection();
       break;
@@ -1469,18 +1756,33 @@ appEl.addEventListener("click", async (ev) => {
     case "play-tts":
       await handlePlayTts(btn.getAttribute("data-proposal-id"), btn.getAttribute("data-tts-lang") || "bn-IN");
       break;
-    case "verify-session":
+    case "verify-session": {
+      const prevWsId = state.session ? state.session.workspace_id : null;
+      const prevRole = state.session ? state.session.role : null;
       try {
         const info = await api.getMySession();
+        const identityChanged =
+          !prevWsId || String(prevWsId) !== String(info.workspace_id) || prevRole !== info.role;
         state.session = info;
         state.sessionBanner = null;
+        if (identityChanged) {
+          clearRoleScopedMemory({
+            clearWorkspaceId: prevWsId && String(prevWsId) !== String(info.workspace_id) ? prevWsId : null,
+          });
+          await refreshDrafts();
+          await loadWorkspaceData();
+        }
+        state.route = resolveAllowedRoute(state.route);
         state.notices.settings = `Verified session: ${info.role} (${info.workspace_id.slice(0, 8)}…)`;
       } catch (err) {
         state.session = null;
+        clearRoleScopedMemory({ clearWorkspaceId: prevWsId });
+        state.route = resolveAllowedRoute(state.route);
         state.notices.settings = `Session invalid/expired: ${err.message}`;
       }
       render();
       break;
+    }
     default:
       break;
   }
@@ -1511,10 +1813,15 @@ appEl.addEventListener("change", (ev) => {
 
 window.addEventListener("hashchange", () => {
   const h = window.location.hash.replace(/^#/, "");
-  if (ROUTES.has(h) && h !== state.route) {
-    state.route = h;
+  const allowed = resolveAllowedRoute(h);
+  if (ROUTES.has(h) && allowed !== state.route) {
+    state.route = allowed;
     render();
-    if (h === "audit" && state.activeProposal && isProposalBoundToContext(state.activeProposal, state.session, state.selectedLotId)) {
+    if (
+      allowed === "audit" &&
+      state.activeProposal &&
+      isProposalBoundToContext(state.activeProposal, state.session, state.selectedLotId)
+    ) {
       refreshProposalById(state.activeProposal.id, {
         reason: "audit_entry",
         expectedLotId: state.selectedLotId,
@@ -1531,24 +1838,26 @@ setSessionExpiredHandler((detail) => {
   state.session = null;
   state.sessionBanner = `${getDict(state.lang).sessionExpiredBanner} (${detail})`;
   clearRoleScopedMemory({ clearWorkspaceId: prevWsId });
+  state.route = resolveAllowedRoute(state.route);
   render();
 });
 
 async function boot() {
-  await refreshDrafts();
   try {
     const info = await api.getMySession();
     state.session = info;
+    await refreshDrafts();
     await loadWorkspaceData();
   } catch {
     state.session = null;
+    state.offlineDrafts = [];
   }
 
   const hashRoute = window.location.hash.replace(/^#/, "");
   if (ROUTES.has(hashRoute)) {
-    state.route = hashRoute;
+    state.route = resolveAllowedRoute(hashRoute);
   } else if (state.session) {
-    state.route = "home";
+    state.route = resolveAllowedRoute("home");
   } else {
     state.route = "welcome";
   }

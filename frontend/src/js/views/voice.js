@@ -9,10 +9,15 @@ import { canRecordAudio } from "../media.js";
 
 export function renderVoice(state) {
   const d = getDict(state.lang);
+  if (!state.session || state.session.role !== "farmer") {
+    return `<section class="rounded-xl bg-surface-container p-6 font-body text-body-md text-on-surface">${esc(d.sessionExpiredBanner)}</section>`;
+  }
   const f = state.harvestForm;
   const vr = state.voiceResult;
   const recActive = state.voiceRecording;
   const hasMic = canRecordAudio();
+  const ambiguous = state.pendingHarvestSubmission;
+  const lockAttr = ambiguous ? "disabled" : "";
 
   return `<div class="flex flex-col gap-6">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-outline/20 pb-3">
@@ -113,12 +118,26 @@ export function renderVoice(state) {
     </section>
 
     <section id="review-form" class="border-t border-outline/20 pt-5 flex flex-col gap-4">
-      <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-headline-md text-primary">${esc(d.reviewTitle)}</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-headline-md text-primary">${esc(d.reviewTitle)}</h2>
+        <button type="button" data-action="new-harvest-form"
+          class="min-h-[48px] px-3.5 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm">
+          ${esc(d.newHarvestBtn)}
+        </button>
+      </div>
+
+      ${
+        ambiguous
+          ? `<div role="status" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 font-label text-label-sm">
+               ${esc(d.ambiguousDraftNotice)}
+             </div>`
+          : ""
+      }
 
       <form id="harvest-form" class="grid grid-cols-1 sm:grid-cols-2 gap-4" novalidate>
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.flowerType)} *</span>
-          <select name="flower_type" required class="w-full">
+          <select name="flower_type" required ${lockAttr} class="w-full">
             ${["marigold", "rose", "tuberose", "jasmine", "other"]
               .map(
                 (ft) =>
@@ -130,12 +149,12 @@ export function renderVoice(state) {
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.qtyKg)} *</span>
-          <input name="total_kg" type="number" step="0.001" min="0.001" required value="${esc(f.total_kg)}" placeholder="100" class="w-full tabular-nums">
+          <input name="total_kg" type="number" step="0.001" min="0.001" required ${lockAttr} value="${esc(f.total_kg)}" placeholder="100" class="w-full tabular-nums">
         </label>
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.storageCond)} *</span>
-          <select name="storage_condition" required class="w-full">
+          <select name="storage_condition" required ${lockAttr} class="w-full">
             ${["shaded", "ambient", "refrigerated"]
               .map(
                 (sc) =>
@@ -147,17 +166,17 @@ export function renderVoice(state) {
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.district)} *</span>
-          <input name="district" type="text" required value="${esc(f.district)}" placeholder="Panskura / Jalpaiguri" class="w-full">
+          <input name="district" type="text" required ${lockAttr} value="${esc(f.district)}" placeholder="Panskura / Jalpaiguri" class="w-full">
         </label>
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.minPrice)} *</span>
-          <input name="min_acceptable_price_per_kg" type="number" step="0.01" min="0" required value="${esc(f.min_acceptable_price_per_kg)}" placeholder="40.00" class="w-full tabular-nums">
+          <input name="min_acceptable_price_per_kg" type="number" step="0.01" min="0" required ${lockAttr} value="${esc(f.min_acceptable_price_per_kg)}" placeholder="40.00" class="w-full tabular-nums">
         </label>
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.fallbackPerKg)}</span>
-          <input name="fallback_net_per_kg" type="number" step="0.01" min="0" value="${esc(f.fallback_net_per_kg)}" placeholder="15.00" class="w-full tabular-nums">
+          <input name="fallback_net_per_kg" type="number" step="0.01" min="0" ${lockAttr} value="${esc(f.fallback_net_per_kg)}" placeholder="15.00" class="w-full tabular-nums">
         </label>
 
         ${
@@ -186,12 +205,16 @@ export function renderVoice(state) {
           <button type="submit" ${state.busy.harvestSave ? "disabled" : ""}
             class="min-h-[52px] flex-1 px-6 py-3 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2 disabled:opacity-60">
             ${state.busy.harvestSave ? icons.spinner() : ""}
-            <span>${esc(state.busy.harvestSave ? d.savingHarvest : d.saveHarvest)}</span>
+            <span>${esc(state.busy.harvestSave ? d.savingHarvest : ambiguous ? d.retryExactSubmit : d.saveHarvest)}</span>
           </button>
-          <button type="button" data-action="save-draft-offline"
-            class="min-h-[52px] px-5 py-3 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-md">
-            ${esc(d.saveDraftOffline)}
-          </button>
+          ${
+            ambiguous
+              ? ""
+              : `<button type="button" data-action="save-draft-offline"
+                   class="min-h-[52px] px-5 py-3 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-md">
+                   ${esc(d.saveDraftOffline)}
+                 </button>`
+          }
         </div>
       </form>
       ${

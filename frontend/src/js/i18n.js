@@ -224,6 +224,11 @@ const EN = {
   networkStatusTitle: "Connection & Local Offline Drafts",
   noDrafts: "No offline drafts stored on this device.",
   draftUnconfirmed: "Local Draft — Not Confirmed by Server",
+  draftAmbiguous: "Submission Unconfirmed — Retry Exact Payload",
+  retryExactSubmit: "Retry Exact Submission",
+  newHarvestBtn: "New Harvest",
+  ambiguousDraftNotice:
+    "The previous submission did not receive a server reply. Retry the exact same payload to avoid duplicate lots, or start a new harvest.",
   submitDraft: "Submit to Server",
   deleteDraft: "Delete",
   sessionTitle: "Server Session Status",
@@ -487,6 +492,11 @@ const BN = {
   networkStatusTitle: "ইন্টারনেট ও অফলাইন খসড়া",
   noDrafts: "এই ডিভাইসে কোনো অফলাইন খসড়া নেই।",
   draftUnconfirmed: "স্থানীয় খসড়া — সার্ভারে নিশ্চিত নয়",
+  draftAmbiguous: "জমা নিশ্চিত হয়নি — একই তথ্য পুনরায় পাঠান",
+  retryExactSubmit: "একই তথ্য পুনরায় জমা দিন",
+  newHarvestBtn: "নতুন ফসল",
+  ambiguousDraftNotice:
+    "আগের জমার উত্তর সার্ভার থেকে আসেনি। দ্বৈত ফসল এড়াতে ঠিক একই তথ্য পুনরায় জমা দিন, অথবা নতুন ফসল শুরু করুন।",
   submitDraft: "সার্ভারে পাঠান",
   deleteDraft: "মুছুন",
   sessionTitle: "সার্ভার সেশন অবস্থা",
