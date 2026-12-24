@@ -86,6 +86,8 @@ class Settings(BaseSettings):
     gnani_api_key: SecretStr = SecretStr("")
     gnani_api_url: str = ""
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
+    open_meteo_timeout_seconds: float = Field(default=8.0, gt=0.0, le=30.0)
+    open_meteo_max_stale_minutes: int = Field(default=180, ge=5, le=1440)
 
     @property
     def normalized_database_url(self) -> str:

@@ -1,0 +1,319 @@
+"""Open-Meteo live outdoor weather client and coordinate resolver for BR03.
+
+Important scientific distinction:
+- Open-Meteo provides outdoor macro-weather context (`temperature_2m`,
+  `relative_humidity_2m`, `precipitation`) with observation timestamps.
+- It is NEVER treated as an in-room storage sensor measurement.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import math
+from typing import Any, Literal, Protocol
+import unicodedata
+
+import httpx
+
+from app.db.base import utcnow
+
+WeatherStatus = Literal[
+    "ok",
+    "skipped_vision_abstained",
+    "unavailable_no_location",
+    "unavailable_provider_error",
+    "malformed_response",
+    "stale_weather",
+]
+CoordinateSource = Literal["lot_coordinates", "district_lookup", "none"]
+
+# Deterministic center coordinates for major West Bengal / Bharat floriculture hubs.
+_KNOWN_DISTRICT_COORDS: dict[str, tuple[float, float]] = {
+    "panskura": (22.397, 87.741),
+    "পাঁশকুড়া": (22.397, 87.741),
+    "kolaghat": (22.431, 87.871),
+    "কোলাঘাট": (22.431, 87.871),
+    "purba medinipur": (22.075, 87.775),
+    "পূর্ব মেদিনীপুর": (22.075, 87.775),
+    "paschim medinipur": (22.426, 87.319),
+    "পশ্চিম মেদিনীপুর": (22.426, 87.319),
+    "jalpaiguri": (26.543, 88.720),
+    "জলপাইগুড়ি": (26.543, 88.720),
+    "जलपाईगुड़ी": (26.543, 88.720),
+    "kalimpong": (27.060, 88.469),
+    "কালিম্পং": (27.060, 88.469),
+    "howrah": (22.595, 88.263),
+    "হাওড়া": (22.595, 88.263),
+    "nadia": (23.471, 88.556),
+    "নদিয়া": (23.471, 88.556),
+    "ranaghat": (23.178, 88.567),
+    "রানাঘাট": (23.178, 88.567),
+    "kolkata": (22.572, 88.363),
+    "কলকাতা": (22.572, 88.363),
+    "siliguri": (26.727, 88.395),
+    "malda": (25.011, 88.141),
+    "murshidabad": (24.175, 88.280),
+}
+
+
+@dataclass(frozen=True)
+class WeatherObservation:
+    """Validated outdoor weather reading from Open-Meteo."""
+
+    temperature_c: float
+    humidity_pct: float
+    precipitation_mm: float
+    observed_at: datetime
+    fetched_at: datetime
+    latitude: float
+    longitude: float
+    timezone_label: str
+
+
+@dataclass(frozen=True)
+class WeatherFetchResult:
+    """Structured outcome of resolving location and fetching Open-Meteo weather."""
+
+    status: WeatherStatus
+    coordinate_source: CoordinateSource
+    latitude: float | None = None
+    longitude: float | None = None
+    observation: WeatherObservation | None = None
+    detail: str | None = None
+
+
+class WeatherClient(Protocol):
+    """Protocol for fetching current outdoor weather outside DB locks."""
+
+    def fetch_current(
+        self,
+        *,
+        lat: float,
+        lng: float,
+        timeout_seconds: float,
+        max_stale_minutes: int,
+    ) -> WeatherFetchResult:
+        """Fetch live outdoor weather for `(lat, lng)` without raising on outage."""
+
+
+def resolve_lot_coordinates(
+    lat: float | None,
+    lng: float | None,
+    district: str | None,
+) -> tuple[float | None, float | None, CoordinateSource]:
+    """Resolve coordinates from explicit lot lat/lng or known district center lookup."""
+    if lat is not None and lng is not None:
+        if math.isfinite(lat) and math.isfinite(lng) and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+            return float(lat), float(lng), "lot_coordinates"
+        return None, None, "none"
+
+    if district:
+        normalized = unicodedata.normalize("NFC", district).strip().lower()
+        coords = _KNOWN_DISTRICT_COORDS.get(normalized)
+        if coords is not None:
+            return coords[0], coords[1], "district_lookup"
+
+    return None, None, "none"
+
+
+def _parse_finite_float(val: Any, *, field_name: str, lo: float, hi: float) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"Open-Meteo field {field_name!r} must be numeric")
+    f = float(val)
+    if not math.isfinite(f) or f < lo or f > hi:
+        raise ValueError(f"Open-Meteo field {field_name!r} is out of valid range")
+    return f
+
+
+def _parse_observed_timestamp(
+    raw_time: Any,
+    utc_offset_seconds: Any,
+) -> datetime:
+    if not isinstance(raw_time, str) or not raw_time.strip():
+        raise ValueError("Open-Meteo current.time must be a non-empty ISO timestamp")
+    cleaned = raw_time.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    dt = datetime.fromisoformat(cleaned)
+    if dt.tzinfo is None:
+        offset_s = 0
+        if isinstance(utc_offset_seconds, int) and not isinstance(utc_offset_seconds, bool):
+            offset_s = utc_offset_seconds
+        dt = dt.replace(tzinfo=timezone(timedelta(seconds=offset_s)))
+    return dt.astimezone(timezone.utc)
+
+
+def parse_open_meteo_payload(
+    payload: Any,
+    *,
+    requested_lat: float,
+    requested_lng: float,
+    fetched_at: datetime,
+    max_stale_minutes: int,
+) -> WeatherFetchResult:
+    """Validate Open-Meteo JSON payload, bounds, and timestamp freshness."""
+    if not isinstance(payload, dict):
+        return WeatherFetchResult(
+            status="malformed_response",
+            coordinate_source="lot_coordinates",
+            latitude=requested_lat,
+            longitude=requested_lng,
+            detail="Open-Meteo response root is not a JSON object.",
+        )
+
+    current = payload.get("current")
+    if not isinstance(current, dict):
+        return WeatherFetchResult(
+            status="malformed_response",
+            coordinate_source="lot_coordinates",
+            latitude=requested_lat,
+            longitude=requested_lng,
+            detail="Open-Meteo response missing 'current' object.",
+        )
+
+    try:
+        temp_c = _parse_finite_float(
+            current.get("temperature_2m"),
+            field_name="temperature_2m",
+            lo=-60.0,
+            hi=70.0,
+        )
+        humidity_pct = _parse_finite_float(
+            current.get("relative_humidity_2m"),
+            field_name="relative_humidity_2m",
+            lo=0.0,
+            hi=100.0,
+        )
+        precip_mm = _parse_finite_float(
+            current.get("precipitation"),
+            field_name="precipitation",
+            lo=0.0,
+            hi=2000.0,
+        )
+        observed_at = _parse_observed_timestamp(
+            current.get("time"),
+            payload.get("utc_offset_seconds", 0),
+        )
+        resp_lat = payload.get("latitude", requested_lat)
+        resp_lng = payload.get("longitude", requested_lng)
+        lat_val = (
+            float(resp_lat)
+            if isinstance(resp_lat, (int, float))
+            and not isinstance(resp_lat, bool)
+            and math.isfinite(resp_lat)
+            else requested_lat
+        )
+        lng_val = (
+            float(resp_lng)
+            if isinstance(resp_lng, (int, float))
+            and not isinstance(resp_lng, bool)
+            and math.isfinite(resp_lng)
+            else requested_lng
+        )
+    except ValueError as exc:
+        return WeatherFetchResult(
+            status="malformed_response",
+            coordinate_source="lot_coordinates",
+            latitude=requested_lat,
+            longitude=requested_lng,
+            detail=str(exc),
+        )
+
+    tz_label = str(payload.get("timezone_abbreviation") or payload.get("timezone") or "UTC")
+    obs = WeatherObservation(
+        temperature_c=round(temp_c, 2),
+        humidity_pct=round(humidity_pct, 2),
+        precipitation_mm=round(precip_mm, 2),
+        observed_at=observed_at,
+        fetched_at=fetched_at,
+        latitude=round(lat_val, 5),
+        longitude=round(lng_val, 5),
+        timezone_label=tz_label,
+    )
+
+    age = fetched_at - observed_at
+    if age > timedelta(minutes=max_stale_minutes) or age < -timedelta(minutes=15):
+        return WeatherFetchResult(
+            status="stale_weather",
+            coordinate_source="lot_coordinates",
+            latitude=obs.latitude,
+            longitude=obs.longitude,
+            observation=obs,
+            detail=(
+                f"Open-Meteo reading timestamp ({observed_at.isoformat()}) exceeded "
+                f"staleness bound ({max_stale_minutes} min)."
+            ),
+        )
+
+    return WeatherFetchResult(
+        status="ok",
+        coordinate_source="lot_coordinates",
+        latitude=obs.latitude,
+        longitude=obs.longitude,
+        observation=obs,
+    )
+
+
+class OpenMeteoWeatherClient:
+    """Live HTTP client for the keyless Open-Meteo Forecast API."""
+
+    def __init__(self, base_url: str = "https://api.open-meteo.com/v1/forecast") -> None:
+        self._base_url = base_url.strip() or "https://api.open-meteo.com/v1/forecast"
+
+    def fetch_current(
+        self,
+        *,
+        lat: float,
+        lng: float,
+        timeout_seconds: float = 8.0,
+        max_stale_minutes: int = 180,
+    ) -> WeatherFetchResult:
+        fetched_at = utcnow()
+        try:
+            with httpx.Client(timeout=timeout_seconds) as client:
+                resp = client.get(
+                    self._base_url,
+                    params={
+                        "latitude": round(lat, 5),
+                        "longitude": round(lng, 5),
+                        "current": "temperature_2m,relative_humidity_2m,precipitation",
+                        "timezone": "UTC",
+                    },
+                )
+        except (httpx.TimeoutException, httpx.HTTPError):
+            return WeatherFetchResult(
+                status="unavailable_provider_error",
+                coordinate_source="lot_coordinates",
+                latitude=lat,
+                longitude=lng,
+                detail="Open-Meteo request timed out or network connection failed.",
+            )
+
+        if resp.status_code != 200:
+            return WeatherFetchResult(
+                status="unavailable_provider_error",
+                coordinate_source="lot_coordinates",
+                latitude=lat,
+                longitude=lng,
+                detail=f"Open-Meteo returned HTTP {resp.status_code}.",
+            )
+
+        try:
+            payload = resp.json()
+        except ValueError:
+            return WeatherFetchResult(
+                status="malformed_response",
+                coordinate_source="lot_coordinates",
+                latitude=lat,
+                longitude=lng,
+                detail="Open-Meteo returned non-JSON payload.",
+            )
+
+        return parse_open_meteo_payload(
+            payload,
+            requested_lat=lat,
+            requested_lng=lng,
+            fetched_at=fetched_at,
+            max_stale_minutes=max_stale_minutes,
+        )

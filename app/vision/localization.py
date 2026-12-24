@@ -160,7 +160,33 @@ def render_visual_notes(
     )
 
     if observed_condition == ObservedCondition.UNCERTAIN:
-        if abstention_reason and abstention_reason.startswith("contradictory_"):
+        if abstention_reason == "insufficient_clarity_unreliable_identification":
+            clarity_cues_en = [
+                CONTROLLED_VISUAL_CUES[c][0]
+                for c in valid_cues
+                if c in CLARITY_ISSUE_CUES
+            ]
+            clarity_cues_bn = [
+                CONTROLLED_VISUAL_CUES[c][1]
+                for c in valid_cues
+                if c in CLARITY_ISSUE_CUES
+            ]
+            cue_suffix_en = (
+                f" ({', '.join(clarity_cues_en)})" if clarity_cues_en else ""
+            )
+            cue_suffix_bn = (
+                f" ({', '.join(clarity_cues_bn)})" if clarity_cues_bn else ""
+            )
+            notes_en = (
+                f"Inspection abstained for {subject_en}: image clarity is insufficient"
+                f"{cue_suffix_en} to confirm the subject or visible flower condition. "
+                "Please retake a steady, well-lit photograph."
+            )
+            notes_bn = (
+                f"{subject_bn}-এর ছবির স্পষ্টতা অপর্যাপ্ত{cue_suffix_bn} হওয়ায় ফসল বা এর অবস্থা নিশ্চিত করা যায়নি। "
+                "অনুগ্রহ করে পর্যাপ্ত আলোতে স্থির ও স্পষ্ট ছবি তুলুন।"
+            )
+        elif abstention_reason and abstention_reason.startswith("contradictory_"):
             notes_en = (
                 f"Inspection abstained conservatively for {subject_en}: conflicting visual signals "
                 "prevented a reliable assessment. Please upload a clear, well-lit close-up photo."

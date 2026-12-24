@@ -363,6 +363,28 @@ def test_inspect_endpoint_rejects_invalid_oversized_corrupt_and_spoofed_images(
             },
             "contradictory_gate1",
         ),
+        # Gate 1 false + insufficient clarity + rejected -> unreliable subject identification abstains cleanly (Phase 2.3)
+        (
+            {
+                "is_flower_harvest": False,
+                "image_clarity": "insufficient",
+                "detected_flower_type": None,
+                "observed_condition": "rejected",
+                "visible_cues": ["non_flower_subject"],
+            },
+            "insufficient_clarity_unreliable_identification",
+        ),
+        # Gate 1 false + blur cue + rejected -> unreliable subject identification abstains cleanly
+        (
+            {
+                "is_flower_harvest": False,
+                "image_clarity": "sufficient",
+                "detected_flower_type": None,
+                "observed_condition": "rejected",
+                "visible_cues": ["non_flower_subject", "poor_lighting_or_occlusion"],
+            },
+            "insufficient_clarity_unreliable_identification",
+        ),
         # Gate 1 true yet condition is rejected
         (
             {
@@ -567,8 +589,9 @@ def test_end_to_end_gate1_reject_gate2_abstain_mismatch_and_buyer_redaction(
     assert FLOWER_NAME_BN[FlowerType.ROSE] in body3["visual_notes_bn"]
     assert FLOWER_NAME_BN[FlowerType.MARIGOLD] in body3["visual_notes_bn"]
     assert body3["harvest_lot"]["version"] == 4
-    # BR03 fields remain untouched (None) in Phase 2.2
-    assert body3["harvest_lot"]["freshness_risk"] is None
+    # Without location/weather configured, BR03 abstains safely to uncertain without fabricating weather
+    assert body3["freshness_risk"] == "uncertain"
+    assert body3["harvest_lot"]["freshness_risk"] == "uncertain"
     assert body3["harvest_lot"]["weather_temp_c"] is None
 
     # Buyer GET /api/harvests/{id} still uses frozen BuyerHarvestLotResponse without private fields
@@ -578,6 +601,8 @@ def test_end_to_end_gate1_reject_gate2_abstain_mismatch_and_buyer_redaction(
     assert "min_acceptable_price_per_kg" not in buyer_lot
     assert "fallback_net_per_kg" not in buyer_lot
     assert "visual_notes_bn" not in buyer_lot
+    assert "freshness_risk" not in buyer_lot
+    assert "weather_temp_c" not in buyer_lot
 
 
 # ---------------------------------------------------------------------------

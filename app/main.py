@@ -24,6 +24,7 @@ from app.db.session import (
     get_engine,
     init_db,
 )
+from app.risk.weather import WeatherClient
 from app.vision.guard import VisionModelClient
 from app.vision.rate_limit import SlidingWindowRateLimiter
 
@@ -32,6 +33,7 @@ def create_app(
     engine: Engine | None = None,
     settings: Settings | None = None,
     vision_client: VisionModelClient | None = None,
+    weather_client: WeatherClient | None = None,
 ) -> FastAPI:
     """Create and configure the BloomReserve FastAPI application."""
     active_settings = settings or get_settings()
@@ -55,6 +57,7 @@ def create_app(
     application.state.settings = active_settings
     application.state.vision_rate_limiter = SlidingWindowRateLimiter()
     application.state.vision_client = vision_client
+    application.state.weather_client = weather_client
 
     if engine is not None:
         injected_factory = create_session_factory(engine)

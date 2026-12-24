@@ -74,20 +74,18 @@ Return a single JSON object containing ONLY these 5 keys and no other keys:
 - "visible_cues": array of 0 to 4 strings chosen ONLY from: [{_ALLOWED_CUE_LIST_PROMPT}]
 
 MANDATORY GATE & CONSISTENCY RULES:
-1. Gate 1 (Subject Check):
+1. Clarity & Unreliable Identification Check FIRST:
+   - If the photograph is too blurry, out of focus, motion-blurred, dark, overexposed, pixelated, or obstructed to identify the subject or inspect petal condition reliably, DO NOT output "rejected"; you MUST set:
+     "image_clarity": "insufficient",
+     "observed_condition": "uncertain",
+     and include "motion_or_focus_blur" or "poor_lighting_or_occlusion" in "visible_cues" ("is_flower_harvest": true if flowers are visible, false only if clearly non-flower despite blur).
+2. Gate 1 (Clear Non-Flower Rejection):
    - Set "is_flower_harvest": true ONLY if the photograph shows real flower blooms, harvested loose flowers, flower garlands, or flower petals.
-   - If the photograph shows an unrelated non-flower subject (vehicle, electronics, furniture, person without flower harvest, animal, building, street, document, screenshot, cooked food, non-flower vegetable/fruit/grain), you MUST set:
+   - ONLY when image clarity is "sufficient" and the photograph clearly shows an unrelated non-flower subject (vehicle, electronics, furniture, person without flower harvest, animal, building, street, document, screenshot, cooked food, non-flower vegetable/fruit/grain), set:
      "is_flower_harvest": false,
      "detected_flower_type": null,
      "observed_condition": "rejected",
      "visible_cues": ["non_flower_subject"]
-2. Gate 2 (Clarity Check):
-   - If "is_flower_harvest" is true, evaluate whether focus, resolution, exposure, and lighting are clear enough to inspect petal condition reliably.
-   - If the flower image is blurry, out of focus, motion-blurred, too dark, overexposed, or too obstructed to inspect petal condition reliably, you MUST set:
-     "is_flower_harvest": true,
-     "image_clarity": "insufficient",
-     "observed_condition": "uncertain",
-     and include "motion_or_focus_blur" or "poor_lighting_or_occlusion" in "visible_cues".
 3. Observational Condition (ONLY when "is_flower_harvest" is true AND "image_clarity" is "sufficient"):
    - "fresh": petals appear turgid, intact, vibrant, with no visible wilting, browning, crushing, or rot.
    - "visibly_wilted": petals appear limp, drooping, dehydrated, or shriveled at the edges without severe rot or mold.
@@ -357,8 +355,28 @@ def evaluate_vision_gates(
     # 1. Gate 1: raw_is_flower is False
     elif raw_is_flower is False:
         has_flower_cues = bool(cue_set & FLOWER_SPECIFIC_CUES)
+        has_clarity_issue = (
+            raw_clarity == VisionClarity.INSUFFICIENT
+            or bool(cue_set & CLARITY_ISSUE_CUES)
+        )
         if (
-            raw_condition == ObservedCondition.REJECTED
+            has_clarity_issue
+            and raw_condition == ObservedCondition.REJECTED
+            and raw_detected_flower is None
+            and not has_flower_cues
+        ):
+            # Insufficient clarity (severe blur, extreme darkness, pixelation) makes
+            # subject identification unreliable -> abstain rather than definitive rejection.
+            vision_gate1_is_flower = None
+            vision_gate2_clarity = VisionClarity.INSUFFICIENT
+            observed_condition = ObservedCondition.UNCERTAIN
+            detected_flower_type = None
+            abstained = True
+            abstention_reason = "insufficient_clarity_unreliable_identification"
+            cues = [c for c in cues if c != "non_flower_subject"]
+        elif (
+            not has_clarity_issue
+            and raw_condition == ObservedCondition.REJECTED
             and raw_detected_flower is None
             and not has_flower_cues
         ):

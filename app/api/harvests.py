@@ -1,7 +1,8 @@
-"""Harvest lot endpoints (idempotent creation, workspace-scoped listing, and BR02 vision inspection)."""
+"""Harvest lot endpoints (idempotent creation, workspace-scoped listing, BR02 vision + BR03 risk)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 import uuid
 
 from fastapi import (
@@ -33,8 +34,15 @@ from app.auth.dependencies import (
 )
 from app.auth.tokens import SessionContext, SessionRole
 from app.config import Settings
-from app.db.models import HarvestLot
+from app.db.models import HarvestLot, ObservedCondition, VisionClarity
 from app.db.session import get_db
+from app.risk import (
+    OpenMeteoWeatherClient,
+    WeatherClient,
+    WeatherFetchResult,
+    assess_freshness_risk,
+    resolve_lot_coordinates,
+)
 from app.services.transactions import (
     DomainOperationError,
     create_harvest_lot_idempotent,
@@ -75,6 +83,19 @@ def get_vision_client(
     if injected is not None:
         return injected
     return GroqVisionClient.from_settings(settings)
+
+
+def get_weather_client(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> WeatherClient:
+    """Resolve an injected WeatherClient or construct OpenMeteoWeatherClient from settings."""
+    injected: WeatherClient | None = getattr(
+        request.app.state, "weather_client", None
+    )
+    if injected is not None:
+        return injected
+    return OpenMeteoWeatherClient(base_url=settings.open_meteo_base_url)
 
 
 @router.post("", response_model=HarvestLotResponse)
@@ -160,10 +181,10 @@ def inspect_harvest(
     settings: Settings = Depends(get_app_settings),
     rate_limiter: SlidingWindowRateLimiter = Depends(get_vision_rate_limiter),
 ) -> HarvestInspectionResponse:
-    """Execute 2-Gate Observational Vision Guard (BR02) outside DB locks and persist atomically."""
-    # Stage 1: Authorize farmer & snapshot baseline lot version, releasing read transaction immediately.
+    """Execute BR02 Vision Guard + BR03 Scientific Risk outside DB locks and persist atomically."""
+    # Stage 1: Authorize farmer & snapshot lot inputs, releasing read transaction immediately.
     try:
-        lot_flower_type, baseline_version = preflight_harvest_lot_inspection(
+        snapshot = preflight_harvest_lot_inspection(
             db,
             session_ctx,
             harvest_lot_id=lot_id,
@@ -172,7 +193,7 @@ def inspect_harvest(
     except DomainOperationError as exc:
         raise_http_from_domain_error(exc)
 
-    # Stage 2: Validate image, enforce workspace rate limit, and call Groq Vision outside DB locks.
+    # Stage 2: Validate image, enforce workspace rate limit, and call Groq Vision + Open-Meteo outside DB locks.
     try:
         raw_bytes = read_stream_bytes_bounded(
             image.file,
@@ -190,15 +211,15 @@ def inspect_harvest(
             session_ctx.workspace_id,
             max_requests=settings.vision_rate_limit_per_minute,
         )
-        override_fn = request.app.dependency_overrides.get(get_vision_client)
+        override_vision_fn = request.app.dependency_overrides.get(get_vision_client)
         vision_client: VisionModelClient = (
-            override_fn()
-            if override_fn is not None
+            override_vision_fn()
+            if override_vision_fn is not None
             else get_vision_client(request, settings)
         )
         assessment = inspect_validated_image(
             validated_img,
-            lot_flower_type=lot_flower_type,
+            lot_flower_type=snapshot.flower_type,
             vision_client=vision_client,
             model=settings.groq_vision_model,
             timeout_seconds=settings.groq_vision_timeout_seconds,
@@ -206,15 +227,59 @@ def inspect_harvest(
     except VisionOperationError as exc:
         raise_http_from_vision_error(exc)
 
+    resolved_lat, resolved_lng, coord_src = resolve_lot_coordinates(
+        snapshot.lat, snapshot.lng, snapshot.district
+    )
+    if (
+        assessment.observed_condition in (ObservedCondition.REJECTED, ObservedCondition.UNCERTAIN)
+        or assessment.vision_gate1_is_flower is not True
+        or assessment.vision_gate2_clarity != VisionClarity.SUFFICIENT
+    ):
+        weather_result = WeatherFetchResult(
+            status="skipped_vision_abstained",
+            coordinate_source=coord_src,
+            latitude=resolved_lat,
+            longitude=resolved_lng,
+            detail="Live weather lookup skipped because visual inspection rejected or abstained.",
+        )
+    elif resolved_lat is None or resolved_lng is None:
+        weather_result = WeatherFetchResult(
+            status="unavailable_no_location",
+            coordinate_source="none",
+            detail="Harvest lot has no coordinates or recognized district for Open-Meteo lookup.",
+        )
+    else:
+        override_weather_fn = request.app.dependency_overrides.get(get_weather_client)
+        weather_client: WeatherClient = (
+            override_weather_fn()
+            if override_weather_fn is not None
+            else get_weather_client(request, settings)
+        )
+        raw_weather = weather_client.fetch_current(
+            lat=resolved_lat,
+            lng=resolved_lng,
+            timeout_seconds=settings.open_meteo_timeout_seconds,
+            max_stale_minutes=settings.open_meteo_max_stale_minutes,
+        )
+        weather_result = replace(raw_weather, coordinate_source=coord_src)
+
+    risk_assessment = assess_freshness_risk(
+        flower_type=snapshot.flower_type,
+        storage_condition=snapshot.storage_condition,
+        vision=assessment,
+        weather_result=weather_result,
+    )
+
     # Stage 3: Acquire DB write lock, revalidate lot version & workspace, and persist atomically.
     try:
         updated_lot = persist_harvest_lot_vision_inspection(
             db,
             session_ctx,
             harvest_lot_id=lot_id,
-            baseline_lot_version=baseline_version,
+            baseline_lot_version=snapshot.version,
             expected_lot_version=expected_lot_version,
             assessment=assessment,
+            risk_assessment=risk_assessment,
         )
     except DomainOperationError as exc:
         raise_http_from_domain_error(exc)
@@ -234,4 +299,11 @@ def inspect_harvest(
         visual_cues=assessment.sanitized_cues,
         provider_model=assessment.provider_model,
         provider_latency_ms=assessment.provider_latency_ms,
+        freshness_risk=risk_assessment.freshness_risk,
+        weather_temp_c=risk_assessment.weather_temp_c,
+        weather_humidity_pct=risk_assessment.weather_humidity_pct,
+        weather_rain_mm=risk_assessment.weather_rain_mm,
+        risk_summary_en=risk_assessment.risk_summary_en,
+        risk_summary_bn=risk_assessment.risk_summary_bn,
+        risk_assumptions=risk_assessment.risk_assumptions_json,
     )

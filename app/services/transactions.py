@@ -42,6 +42,7 @@ from app.optimizer import (
     lot_input_from_model,
     optimize_split_lot,
 )
+from app.risk.assessor import FreshnessRiskAssessment
 from app.vision.guard import VisionAssessment
 
 _ZERO_KG = Decimal("0.000")
@@ -1088,17 +1089,29 @@ def approve_recovery_proposal(
     )
 
 
+@dataclass(frozen=True)
+class InspectionPreflightSnapshot:
+    """Lock-free snapshot of immutable/versioned HarvestLot inputs before external I/O."""
+
+    flower_type: FlowerType
+    storage_condition: StorageCondition
+    district: str | None
+    lat: float | None
+    lng: float | None
+    version: int
+
+
 def preflight_harvest_lot_inspection(
     db: Session,
     session_ctx: SessionContext,
     *,
     harvest_lot_id: uuid.UUID,
     expected_lot_version: int | None = None,
-) -> tuple[FlowerType, int]:
-    """Authorize farmer inspection and snapshot `(flower_type, version)` before external I/O.
+) -> InspectionPreflightSnapshot:
+    """Authorize farmer inspection and snapshot lot fields before external I/O.
 
     Ends the read-only transaction (`db.rollback()`) before returning so no database lock
-    or connection is held across external Vision API requests.
+    or connection is held across external Vision or Weather API requests.
     """
     _assert_role(session_ctx, SessionRole.FARMER)
     lot = db.get(HarvestLot, harvest_lot_id)
@@ -1107,18 +1120,24 @@ def preflight_harvest_lot_inspection(
         raise NotFoundOperationError("Harvest lot not found")
 
     lot_workspace_id = lot.workspace_id
-    lot_flower = FlowerType(lot.flower_type)
-    lot_version = int(lot.version)
+    snapshot = InspectionPreflightSnapshot(
+        flower_type=FlowerType(lot.flower_type),
+        storage_condition=StorageCondition(lot.storage_condition),
+        district=lot.district,
+        lat=lot.lat,
+        lng=lot.lng,
+        version=int(lot.version),
+    )
     # Release implicit read transaction/connection immediately before any network call.
     db.rollback()
 
     _assert_workspace(session_ctx, lot_workspace_id)
-    if expected_lot_version is not None and lot_version != expected_lot_version:
+    if expected_lot_version is not None and snapshot.version != expected_lot_version:
         raise ConflictOperationError(
             "Harvest lot version mismatch",
             reasons=["lot_version_mismatch"],
         )
-    return lot_flower, lot_version
+    return snapshot
 
 
 def persist_harvest_lot_vision_inspection(
@@ -1129,9 +1148,10 @@ def persist_harvest_lot_vision_inspection(
     baseline_lot_version: int,
     expected_lot_version: int | None = None,
     assessment: VisionAssessment,
+    risk_assessment: FreshnessRiskAssessment | None = None,
     before_commit_hook: Callable[[], None] | None = None,
 ) -> HarvestLot:
-    """Revalidate workspace, role, and lot version under write lock and persist BR02 fields."""
+    """Revalidate workspace, role, and lot version under write lock and persist BR02/BR03 fields."""
     _assert_role(session_ctx, SessionRole.FARMER)
 
     with atomic_write_transaction(db):
@@ -1159,7 +1179,7 @@ def persist_harvest_lot_vision_inspection(
             )
         if locked_lot.version != baseline_lot_version:
             raise ConflictOperationError(
-                "Harvest lot was modified concurrently during vision inspection",
+                "Harvest lot was modified concurrently during inspection",
                 reasons=["lot_version_mismatch"],
             )
 
@@ -1169,6 +1189,12 @@ def persist_harvest_lot_vision_inspection(
         locked_lot.observed_condition = assessment.observed_condition.value
         locked_lot.visual_notes_en = assessment.visual_notes_en
         locked_lot.visual_notes_bn = assessment.visual_notes_bn
+        if risk_assessment is not None:
+            locked_lot.weather_temp_c = risk_assessment.weather_temp_c
+            locked_lot.weather_humidity_pct = risk_assessment.weather_humidity_pct
+            locked_lot.weather_rain_mm = risk_assessment.weather_rain_mm
+            locked_lot.freshness_risk = risk_assessment.freshness_risk.value
+            locked_lot.risk_assumptions_json = risk_assessment.risk_assumptions_json
         locked_lot.version += 1
         locked_lot.updated_at = eff_now
 

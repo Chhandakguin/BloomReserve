@@ -204,7 +204,7 @@ class HarvestLotResponse(BuyerHarvestLotResponse):
 
 
 class HarvestInspectionResponse(BaseModel):
-    """Response contract for `POST /api/harvests/{lot_id}/inspect` (BR02 Vision Guard)."""
+    """Response contract for `POST /api/harvests/{lot_id}/inspect` (BR02 Vision + BR03 Risk)."""
 
     harvest_lot: HarvestLotResponse
     vision_gate1_is_flower: bool | None
@@ -220,6 +220,13 @@ class HarvestInspectionResponse(BaseModel):
     visual_cues: list[str] = Field(default_factory=list)
     provider_model: str
     provider_latency_ms: float
+    freshness_risk: FreshnessRisk
+    weather_temp_c: float | None = None
+    weather_humidity_pct: float | None = None
+    weather_rain_mm: float | None = None
+    risk_summary_en: str
+    risk_summary_bn: str
+    risk_assumptions: dict[str, Any]
 
 
 class BuyerCreateRequest(BaseModel):
