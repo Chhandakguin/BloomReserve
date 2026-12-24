@@ -259,6 +259,9 @@ const EN = {
   noDrafts: "No offline drafts stored on this device.",
   draftUnconfirmed: "Local Draft — Not Confirmed by Server",
   draftAmbiguous: "Submission Unconfirmed — Retry Exact Payload",
+  draftReconcileRequired: "Status Unconfirmed — Check Server First",
+  checkDraftStatus: "Check submission status",
+  draftIntentPersistFailed: "Browser storage is unavailable. Submission paused to avoid duplicate harvests.",
   retryExactSubmit: "Retry Exact Submission",
   newHarvestBtn: "New Harvest",
   ambiguousDraftNotice:
@@ -609,6 +612,9 @@ const BN = {
   noDrafts: "এই ডিভাইসে কোনো অফলাইন খসড়া নেই।",
   draftUnconfirmed: "স্থানীয় খসড়া — সার্ভারে নিশ্চিত নয়",
   draftAmbiguous: "জমা নিশ্চিত হয়নি — একই তথ্য পুনরায় পাঠান",
+  draftReconcileRequired: "অবস্থা অনিশ্চিত — আগে সার্ভার যাচাই করুন",
+  checkDraftStatus: "জমার অবস্থা যাচাই করুন",
+  draftIntentPersistFailed: "ব্রাউজার স্টোরেজ পাওয়া যাচ্ছে না। দ্বৈত ফসল এড়াতে জমা বন্ধ রাখা হয়েছে।",
   retryExactSubmit: "একই তথ্য পুনরায় জমা দিন",
   newHarvestBtn: "নতুন ফসল",
   ambiguousDraftNotice:

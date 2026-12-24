@@ -109,6 +109,7 @@ const state = {
   session: null,
   sessionBanner: null,
   harvests: [],
+  harvestListSynced: false,
   buyers: [],
   orders: [],
   selectedLotId: null,
@@ -479,6 +480,7 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   state.buyerCreateDraft = null;
   state.buyerEditDrafts = {};
   state.harvests = [];
+  state.harvestListSynced = false;
   state.buyers = [];
   state.orders = [];
   state.selectedLotId = null;
@@ -520,6 +522,7 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
       return;
     }
     state.harvests = Array.isArray(harvests) ? harvests : [];
+    state.harvestListSynced = true;
     state.buyers = Array.isArray(buyers) ? buyers : [];
     state.orders = Array.isArray(orders) ? orders : [];
     if (role === "farmer") {
@@ -591,6 +594,10 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
     }
   } catch (err) {
     if (wsSeq !== workspaceReqSeq) return;
+    state.harvestListSynced = false;
+    if (role === "farmer") {
+      await refreshDrafts();
+    }
     if (err instanceof ApiError && err.status === 401) return;
     state.errors.global = err.message || "Could not refresh server data.";
   }
@@ -607,6 +614,13 @@ function isDraftConfirmedForWorkspace(wsId, clientRequestId) {
   return false;
 }
 
+function isDraftReconciliationLocked(wsId, clientRequestId) {
+  if (!wsId || !clientRequestId || state.harvestListSynced) return false;
+  const { map: intents, error } = readHarvestSubmissionIntents(wsId);
+  if (error) return true;
+  return Object.prototype.hasOwnProperty.call(intents, clientRequestId);
+}
+
 async function refreshDrafts() {
   if (!state.session || state.session.role !== "farmer" || !state.session.workspace_id) {
     state.offlineDrafts = [];
@@ -615,7 +629,7 @@ async function refreshDrafts() {
   const wsId = state.session.workspace_id;
   const rows = await listOfflineDrafts(wsId);
   const { map: confirms } = readHarvestConfirmations(wsId);
-  const { map: intents } = readHarvestSubmissionIntents(wsId);
+  const { map: intents, error: intentReadError } = readHarvestSubmissionIntents(wsId);
   const serverReqIds = new Set(
     (state.harvests || []).map((l) => (l && l.client_request_id ? String(l.client_request_id) : "")).filter(Boolean)
   );
@@ -633,7 +647,6 @@ async function refreshDrafts() {
 
     if (isConfirmed) {
       confirmedHarvestRequestIds.add(`${wsId}::${reqId}`);
-      // Retry local IndexedDB deletion separately; remove confirmation ONLY after deletion succeeds.
       cleanupTasks.push(
         deleteOfflineDraft(wsId, reqId).then((rm) => {
           if (rm && rm.ok) {
@@ -645,19 +658,41 @@ async function refreshDrafts() {
       continue;
     }
 
-    // If a persisted submission intent exists for this draft, keep it locked as ambiguous_unconfirmed.
-    if (
-      Object.prototype.hasOwnProperty.call(intents, reqId) &&
-      intents[reqId] &&
-      intents[reqId].submitted_payload
-    ) {
-      visible.push({
-        ...row,
-        sync_status: "ambiguous_unconfirmed",
-        submitted_payload: { ...intents[reqId].submitted_payload },
-      });
+    const intentEntry =
+      Object.prototype.hasOwnProperty.call(intents, reqId) && intents[reqId] ? intents[reqId] : null;
+    const hasUncertainIntent = Boolean(
+      intentReadError || intentEntry || row.sync_status === "ambiguous_unconfirmed"
+    );
+
+    if (hasUncertainIntent) {
+      const immutablePayload =
+        (intentEntry && intentEntry.submitted_payload) ||
+        row.submitted_payload || {
+          client_request_id: reqId,
+          flower_type: row.flower_type || "marigold",
+          total_kg: row.total_kg || "",
+          storage_condition: row.storage_condition || "shaded",
+          district: row.district || "",
+          min_acceptable_price_per_kg: row.min_acceptable_price_per_kg || "",
+          fallback_net_per_kg: row.fallback_net_per_kg || "0.00",
+        };
+      if (!state.harvestListSynced) {
+        // P3-13: Intent exists, confirmation missing, server list unavailable -> lock submission!
+        visible.push({
+          ...row,
+          sync_status: "reconciliation_required",
+          submitted_payload: { ...immutablePayload },
+        });
+      } else {
+        // Authoritative harvest list succeeded and found no matching UUID -> allow explicit exact retry.
+        visible.push({
+          ...row,
+          sync_status: "ambiguous_unconfirmed",
+          submitted_payload: { ...immutablePayload },
+        });
+      }
     } else {
-      visible.push(row);
+      visible.push({ ...row, sync_status: "local_draft_unconfirmed" });
     }
   }
 
@@ -1207,7 +1242,7 @@ async function submitHarvestPayload(payload) {
   if (!state.session || state.session.role !== "farmer" || !wsId) return;
   if (!payload || !payload.client_request_id) return;
 
-  // P3-13 Handler-level reconciliation guard: never resubmit a locally or server-confirmed draft.
+  // P3-13 Handler-level reconciliation guard: block if confirmed OR unreconciled while server list unsynced.
   if (isDraftConfirmedForWorkspace(wsId, payload.client_request_id)) {
     state.pendingHarvestSubmission = null;
     state.editingDraftId = null;
@@ -1218,9 +1253,19 @@ async function submitHarvestPayload(payload) {
     render();
     return;
   }
+  if (isDraftReconciliationLocked(wsId, payload.client_request_id)) {
+    state.errors.harvestForm = d.draftReconcileRequired;
+    render();
+    return;
+  }
 
-  // P3-13 Step 1: Persist submission intent with existing UUID & immutable payload BEFORE POST.
-  persistHarvestSubmissionIntent(wsId, payload);
+  // P3-13 Step 1: Persist & verify submission intent BEFORE POST. Abort if persistence fails!
+  const intentRes = persistHarvestSubmissionIntent(wsId, payload);
+  if (!intentRes.ok) {
+    state.errors.harvestForm = d.draftIntentPersistFailed;
+    render();
+    return;
+  }
 
   state.busy.harvestSave = true;
   state.errors.harvestForm = null;
@@ -2184,17 +2229,27 @@ appEl.addEventListener("click", async (ev) => {
     case "save-draft-offline":
       await handleSaveDraftOffline();
       break;
+    case "check-draft-status": {
+      if (!state.session || state.session.role !== "farmer") break;
+      await loadWorkspaceData();
+      await refreshDrafts();
+      render();
+      break;
+    }
     case "submit-draft": {
       const wsId = state.session && state.session.workspace_id;
       if (!state.session || state.session.role !== "farmer" || !wsId) break;
       const draftId = btn.getAttribute("data-draft-id");
-      if (isDraftConfirmedForWorkspace(wsId, draftId)) {
+      if (isDraftConfirmedForWorkspace(wsId, draftId) || isDraftReconciliationLocked(wsId, draftId)) {
         await refreshDrafts();
         render();
         break;
       }
       const draft = state.offlineDrafts.find(
-        (x) => x.client_request_id === draftId && String(x.workspace_id) === String(wsId)
+        (x) =>
+          x.client_request_id === draftId &&
+          String(x.workspace_id) === String(wsId) &&
+          x.sync_status !== "reconciliation_required"
       );
       if (draft) {
         voiceReqSeq += 1;
@@ -2230,7 +2285,7 @@ appEl.addEventListener("click", async (ev) => {
       const wsId = state.session && state.session.workspace_id;
       if (!state.session || state.session.role !== "farmer" || !wsId) break;
       const draftId = btn.getAttribute("data-draft-id");
-      if (isDraftConfirmedForWorkspace(wsId, draftId)) {
+      if (isDraftConfirmedForWorkspace(wsId, draftId) || isDraftReconciliationLocked(wsId, draftId)) {
         await refreshDrafts();
         render();
         break;
@@ -2239,6 +2294,7 @@ appEl.addEventListener("click", async (ev) => {
         (x) =>
           x.client_request_id === draftId &&
           String(x.workspace_id) === String(wsId) &&
+          x.sync_status === "ambiguous_unconfirmed" &&
           x.submitted_payload &&
           typeof x.submitted_payload === "object"
       );
@@ -2386,8 +2442,8 @@ async function boot() {
   try {
     const info = await api.getMySession();
     state.session = info;
-    await refreshDrafts();
     await loadWorkspaceData();
+    await refreshDrafts();
   } catch {
     state.session = null;
     state.offlineDrafts = [];

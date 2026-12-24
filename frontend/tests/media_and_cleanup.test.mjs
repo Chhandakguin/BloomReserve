@@ -551,3 +551,161 @@ test("P3-13 (Persistent reconciliation): Save offline draft -> HTTP 201 -> IDB d
   await bootApp({ fetchImpl, initialHash: "#settings", idbMock, localStorageMock: sharedLs });
   assert.equal(idbBacking.size, 0, "Leftover confirmed draft deleted once IDB recovers");
 });
+
+test("P3-13 (Safe draft replay): HTTP 201 -> confirm write fails -> IDB delete fails -> reload 503 locks replay, failed intent write sends 0 POSTs, unsent draft stays usable", async () => {
+  const wsId = "ws-p313-safe-replay";
+  const lsMap = new Map();
+  let failConfirmWrite = false;
+  let failIntentWrite = false;
+  const sharedLs = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem(k, v) {
+      if (failConfirmWrite && k === "bloomreserve_draft_confirmations_v1") {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      }
+      if (failIntentWrite && k === "bloomreserve_draft_intents_v1") {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      }
+      lsMap.set(String(k), String(v));
+    },
+    removeItem: (k) => lsMap.delete(String(k)),
+    clear: () => lsMap.clear(),
+  };
+
+  const idbBacking = new Map();
+  let failDelete = true;
+  let harvestsStatus = 200;
+  const serverLots = [];
+  let createPosts = 0;
+
+  const idbMock = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          close: () => {},
+          transaction(_n, mode) {
+            const tx = { oncomplete: null, onerror: null, error: null };
+            const store = {
+              put(rec) {
+                idbBacking.set(rec.client_request_id, structuredClone(rec));
+                queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+              },
+              get(key) {
+                const r = { result: idbBacking.get(key), onsuccess: null, onerror: null };
+                queueMicrotask(() => {
+                  if (mode === "readwrite" && failDelete) {
+                    tx.error = new Error("Simulated IDB delete failure");
+                    if (tx.onerror) tx.onerror();
+                  } else {
+                    if (r.onsuccess) r.onsuccess();
+                    if (mode === "readwrite") queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+                  }
+                });
+                return r;
+              },
+              getAll() {
+                const r = { result: Array.from(idbBacking.values()).map((v) => structuredClone(v)), onsuccess: null };
+                queueMicrotask(() => r.onsuccess && r.onsuccess());
+                return r;
+              },
+              delete(key) {
+                if (!failDelete) idbBacking.delete(key);
+              },
+            };
+            tx.objectStore = () => store;
+            return tx;
+          },
+        };
+        req.result = db;
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+
+  const fetchImpl = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "farmer", mode: "demo" });
+    if (url === "/api/harvests" && method === "GET") {
+      if (harvestsStatus !== 200) return jsonResponse({ detail: "Unavailable" }, harvestsStatus);
+      return jsonResponse(serverLots);
+    }
+    if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+    if (url === "/api/harvests" && method === "POST") {
+      createPosts += 1;
+      const body = JSON.parse(opts.body);
+      const created = { id: `lot-${createPosts}`, workspace_id: wsId, ...body, available_kg: body.total_kg, version: 1 };
+      serverLots.push(created);
+      return jsonResponse(created, 201);
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  // 1. Failed intent persistence produces ZERO POSTs
+  const app0 = await bootApp({ fetchImpl, initialHash: "#voice", idbMock, localStorageMock: sharedLs });
+  failIntentWrite = true;
+  app0.getHarvestForm().setField("total_kg", "30");
+  app0.getHarvestForm().setField("district", "Nadia");
+  app0.getHarvestForm().setField("min_acceptable_price_per_kg", "40.00");
+  app0.getHarvestForm().submit();
+  await flush(14);
+  assert.equal(createPosts, 0, "Failed intent persistence must produce 0 POSTs");
+  failIntentWrite = false;
+
+  // 2. Save Draft 1 (will be submitted) AND Draft 2 (genuinely unsent)
+  app0.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+  app0.getHarvestForm().setField("total_kg", "55");
+  app0.getHarvestForm().setField("district", "Hooghly");
+  app0.getHarvestForm().setField("min_acceptable_price_per_kg", "45.00");
+  app0.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+  assert.equal(idbBacking.size, 2);
+  const [draft1Id, draft2Id] = Array.from(idbBacking.keys());
+
+  // 3. Submit Draft 1: HTTP 201 succeeds, confirmation write fails, IDB delete fails!
+  failConfirmWrite = true;
+  app0.appEl.dispatchClick("nav", { "data-route": "settings" });
+  await flush(8);
+  app0.appEl.dispatchClick("submit-draft", { "data-draft-id": draft1Id });
+  await flush(8);
+  app0.getHarvestForm().submit();
+  await flush(16);
+  assert.equal(createPosts, 1);
+
+  // 4. Reload while /api/harvests returns 503 -> Draft 1 locked (Check submission status only), Draft 2 still usable!
+  harvestsStatus = 503;
+  const appReload = await bootApp({ fetchImpl, initialHash: "#settings", idbMock, localStorageMock: sharedLs });
+  assert.ok(
+    appReload.appEl.innerHTML.includes(`data-action="check-draft-status" data-draft-id="${draft1Id}"`),
+    "Unreconciled Draft 1 shows Check submission status when server is 503"
+  );
+  assert.ok(
+    !appReload.appEl.innerHTML.includes(`data-action="submit-draft" data-draft-id="${draft1Id}"`),
+    "Submit unavailable for unreconciled Draft 1"
+  );
+  assert.ok(
+    !appReload.appEl.innerHTML.includes(`data-action="retry-ambiguous-draft" data-draft-id="${draft1Id}"`),
+    "Retry unavailable for unreconciled Draft 1 while server is 503"
+  );
+  assert.ok(
+    appReload.appEl.innerHTML.includes(`data-action="submit-draft" data-draft-id="${draft2Id}"`),
+    "Genuinely unsent Draft 2 remains usable"
+  );
+
+  // Spoofed retry on Draft 1 must send 0 additional POSTs
+  appReload.appEl.dispatchClick("retry-ambiguous-draft", { "data-draft-id": draft1Id });
+  await flush(10);
+  assert.equal(createPosts, 1, "Total POST count remains 1");
+
+  // 5. Server recovers -> Check submission status reconciles Draft 1 against server list and hides it!
+  harvestsStatus = 200;
+  failDelete = false;
+  appReload.appEl.dispatchClick("check-draft-status", { "data-draft-id": draft1Id });
+  await flush(16);
+  assert.ok(!appReload.appEl.innerHTML.includes(draft1Id), "Reconciled Draft 1 hidden & cleaned up");
+  assert.equal(createPosts, 1, "Zero duplicate POST after reconciliation");
+});
