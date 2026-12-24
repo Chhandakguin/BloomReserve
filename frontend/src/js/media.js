@@ -94,7 +94,12 @@ export async function playBase64Audio(audioPayload) {
  * Record microphone audio as WebM/OGG/MP4 using MediaRecorder (browser noise suppression enabled).
  * Backend validates actual container magic bytes automatically.
  */
-export async function startAudioRecording({ maxSeconds = 25, onTick = null, onAutoStop = null } = {}) {
+export async function startAudioRecording({
+  maxSeconds = 25,
+  onTick = null,
+  onAutoStop = null,
+  isStillValid = null,
+} = {}) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
       echoCancellation: true,
@@ -103,14 +108,29 @@ export async function startAudioRecording({ maxSeconds = 25, onTick = null, onAu
     },
   });
 
-  const preferredTypes = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/ogg;codecs=opus",
-    "audio/mp4",
-  ];
-  const chosenMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "";
-  const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+  // P3-03: Revalidate identity & active recording request immediately after permission
+  // resolves, BEFORE constructing or starting MediaRecorder.
+  if (typeof isStillValid === "function" && !isStillValid()) {
+    stream.getTracks().forEach((t) => t.stop());
+    return null;
+  }
+
+  let recorder;
+  let chosenMime = "";
+  try {
+    const preferredTypes = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/ogg;codecs=opus",
+      "audio/mp4",
+    ];
+    chosenMime = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+    recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
+
   const chunks = [];
   const startedAt = Date.now();
 
@@ -135,9 +155,21 @@ export async function startAudioRecording({ maxSeconds = 25, onTick = null, onAu
     stopResolve({ blob, filename: `voice_harvest.${ext}`, mimeType, durationSeconds: (Date.now() - startedAt) / 1000 });
   };
 
-  recorder.start(250);
+  try {
+    recorder.start(250);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    throw err;
+  }
 
   tickTimer = setInterval(() => {
+    if (typeof isStillValid === "function" && !isStillValid()) {
+      stopped = true;
+      clearInterval(tickTimer);
+      if (recorder.state !== "inactive") recorder.stop();
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
     const elapsed = (Date.now() - startedAt) / 1000;
     if (onTick) onTick(elapsed);
     if (elapsed >= maxSeconds && !stopped) {

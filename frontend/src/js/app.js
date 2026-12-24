@@ -130,6 +130,9 @@ const state = {
 };
 
 let activeRecorder = null;
+let activeRecorderContext = null;
+let sessionGeneration = 0;
+let recordingReqSeq = 0;
 let workspaceReqSeq = 0;
 let voiceReqSeq = 0;
 let inspectReqSeq = 0;
@@ -394,10 +397,13 @@ function navigate(route, { pushHash = true } = {}) {
 }
 
 function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
+  sessionGeneration += 1;
+  recordingReqSeq += 1;
   workspaceReqSeq += 1;
   voiceReqSeq += 1;
   inspectReqSeq += 1;
   buyerReqSeq += 1;
+  activeRecorderContext = null;
   if (activeRecorder) {
     try {
       activeRecorder.cancel();
@@ -809,7 +815,15 @@ async function handleVoiceStart() {
     }
     activeRecorder = null;
   }
-  // P3-04: Starting a new recording begins an independent draft with a fresh UUID.
+  activeRecorderContext = null;
+  // P3-03 / P3-04: Capture verified identity, session generation, and recording/voice sequence
+  // before requesting microphone permission.
+  const recSeq = ++recordingReqSeq;
+  voiceReqSeq += 1;
+  const capturedWsId = state.session.workspace_id;
+  const capturedRole = state.session.role;
+  const capturedSessionGen = sessionGeneration;
+
   state.harvestForm = blankHarvestForm();
   state.editingDraftId = null;
   state.pendingHarvestSubmission = null;
@@ -817,27 +831,62 @@ async function handleVoiceStart() {
   state.errors.harvestForm = null;
   state.notices.harvestForm = null;
   state.voiceResult = null;
+  state.busy.voice = false;
+
+  const isRecordingContextValid = () =>
+    Boolean(
+      recSeq === recordingReqSeq &&
+        sessionGeneration === capturedSessionGen &&
+        state.session &&
+        state.session.role === "farmer" &&
+        state.session.role === capturedRole &&
+        String(state.session.workspace_id) === String(capturedWsId)
+    );
+
   try {
-    activeRecorder = await startAudioRecording({
+    const rec = await startAudioRecording({
       maxSeconds: 25,
+      isStillValid: isRecordingContextValid,
       onTick: (sec) => {
+        if (!isRecordingContextValid()) return;
         state.voiceSeconds = sec;
         const badge = appEl.querySelector("[data-action='voice-stop']")?.previousElementSibling;
         if (badge) badge.textContent = `${getDict(state.lang).recording} ${sec.toFixed(1)}s`;
       },
       onAutoStop: async () => {
-        if (activeRecorder && state.voiceRecording) {
-          const rec = await activeRecorder.stop();
+        if (activeRecorder && state.voiceRecording && isRecordingContextValid()) {
+          const stopped = await activeRecorder.stop();
           activeRecorder = null;
+          activeRecorderContext = null;
           state.voiceRecording = false;
-          await handleVoiceUpload(rec.blob, rec.filename);
+          if (isRecordingContextValid()) {
+            await handleVoiceUpload(stopped.blob, stopped.filename);
+          }
         }
       },
     });
+    if (!rec || !isRecordingContextValid()) {
+      if (rec) {
+        try {
+          rec.cancel();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      }
+      return;
+    }
+    activeRecorder = rec;
+    activeRecorderContext = {
+      recSeq,
+      wsId: capturedWsId,
+      role: capturedRole,
+      sessionGen: capturedSessionGen,
+    };
     state.voiceRecording = true;
     state.voiceSeconds = 0;
     render();
   } catch {
+    if (!isRecordingContextValid()) return;
     state.errors.voice = getDict(state.lang).micDenied;
     render();
   }
@@ -845,9 +894,22 @@ async function handleVoiceStart() {
 
 async function handleVoiceStop() {
   if (!activeRecorder) return;
+  const ctxSnap = activeRecorderContext;
   const rec = await activeRecorder.stop();
   activeRecorder = null;
+  activeRecorderContext = null;
   state.voiceRecording = false;
+  if (
+    !ctxSnap ||
+    ctxSnap.recSeq !== recordingReqSeq ||
+    ctxSnap.sessionGen !== sessionGeneration ||
+    !state.session ||
+    state.session.role !== "farmer" ||
+    String(state.session.workspace_id) !== String(ctxSnap.wsId)
+  ) {
+    render();
+    return;
+  }
   await handleVoiceUpload(rec.blob, rec.filename);
 }
 
@@ -855,8 +917,12 @@ async function handleVoiceUpload(blob, filename) {
   if (!state.session || state.session.role !== "farmer") return;
   const vSeq = ++voiceReqSeq;
   const wsId = state.session.workspace_id;
-  // P3-04: Every new voice extraction starts a fresh, independent draft with a new client_request_id.
-  state.harvestForm = blankHarvestForm();
+  const capturedRole = state.session.role;
+  const capturedSessionGen = sessionGeneration;
+  // P3-04: Every new voice extraction starts a fresh, independent draft bound by UUID + voiceReqSeq.
+  const targetForm = blankHarvestForm();
+  const capturedDraftId = targetForm.client_request_id;
+  state.harvestForm = targetForm;
   state.editingDraftId = null;
   state.pendingHarvestSubmission = null;
   state.busy.voice = true;
@@ -865,51 +931,59 @@ async function handleVoiceUpload(blob, filename) {
   state.notices.harvestForm = null;
   state.voiceResult = null;
   render();
+
+  const isExtractionStillBound = () =>
+    Boolean(
+      vSeq === voiceReqSeq &&
+        sessionGeneration === capturedSessionGen &&
+        state.session &&
+        state.session.role === "farmer" &&
+        state.session.role === capturedRole &&
+        String(state.session.workspace_id) === String(wsId) &&
+        state.harvestForm &&
+        String(state.harvestForm.client_request_id) === String(capturedDraftId)
+    );
+
   try {
     const res = await api.voiceSttExtract(blob, filename, {
       languageHint: state.speechLang || "bn",
       includeTts: state.audioEnabled,
       ttsContainer: "mp3",
     });
-    if (
-      vSeq !== voiceReqSeq ||
-      !state.session ||
-      state.session.role !== "farmer" ||
-      String(state.session.workspace_id) !== String(wsId)
-    ) {
+    if (!isExtractionStillBound()) {
       return;
     }
     state.voiceResult = res;
     const draft = res.draft || {};
-    const fresh = blankHarvestForm();
-    if (draft.flower_type) fresh.flower_type = draft.flower_type;
+    const updated = { ...blankHarvestForm(), client_request_id: capturedDraftId };
+    if (draft.flower_type) updated.flower_type = draft.flower_type;
     if (draft.total_kg !== null && draft.total_kg !== undefined && String(draft.total_kg).trim() !== "") {
-      fresh.total_kg = String(draft.total_kg);
+      updated.total_kg = String(draft.total_kg);
     }
-    if (draft.storage_condition) fresh.storage_condition = draft.storage_condition;
+    if (draft.storage_condition) updated.storage_condition = draft.storage_condition;
     if (draft.district !== null && draft.district !== undefined && String(draft.district).trim() !== "") {
-      fresh.district = String(draft.district);
+      updated.district = String(draft.district);
     }
     if (
       draft.min_acceptable_price_per_kg !== null &&
       draft.min_acceptable_price_per_kg !== undefined &&
       String(draft.min_acceptable_price_per_kg).trim() !== ""
     ) {
-      fresh.min_acceptable_price_per_kg = String(draft.min_acceptable_price_per_kg);
+      updated.min_acceptable_price_per_kg = String(draft.min_acceptable_price_per_kg);
     }
     if (
       draft.fallback_net_per_kg !== null &&
       draft.fallback_net_per_kg !== undefined &&
       String(draft.fallback_net_per_kg).trim() !== ""
     ) {
-      fresh.fallback_net_per_kg = String(draft.fallback_net_per_kg);
+      updated.fallback_net_per_kg = String(draft.fallback_net_per_kg);
     }
-    state.harvestForm = fresh;
+    state.harvestForm = updated;
   } catch (err) {
-    if (vSeq !== voiceReqSeq) return;
+    if (!isExtractionStillBound()) return;
     state.errors.voice = err.message || "Voice extraction failed. Fill manually below.";
   } finally {
-    if (vSeq === voiceReqSeq) {
+    if (isExtractionStillBound()) {
       state.busy.voice = false;
       render();
     }
@@ -1702,6 +1776,9 @@ appEl.addEventListener("click", async (ev) => {
       }
       break;
     case "new-harvest-form":
+      voiceReqSeq += 1;
+      recordingReqSeq += 1;
+      state.busy.voice = false;
       state.harvestForm = blankHarvestForm();
       state.editingDraftId = null;
       state.pendingHarvestSubmission = null;
@@ -1722,6 +1799,11 @@ appEl.addEventListener("click", async (ev) => {
         (x) => x.client_request_id === draftId && String(x.workspace_id) === String(wsId)
       );
       if (draft) {
+        voiceReqSeq += 1;
+        recordingReqSeq += 1;
+        state.busy.voice = false;
+        state.voiceResult = null;
+        state.errors.voice = null;
         if (draft.sync_status === "ambiguous_unconfirmed" && draft.submitted_payload) {
           state.pendingHarvestSubmission = {
             client_request_id: draft.client_request_id,
