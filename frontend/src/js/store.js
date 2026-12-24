@@ -34,58 +34,130 @@ export function savePrefs(patch) {
   return next;
 }
 
-/** Remember server-returned proposal IDs strictly per (workspaceId, lotId).
- *  No cross-lot `_latest` fallback is stored or permitted (P3-01).
+/**
+ * Optional sessionStorage persistence for proposal references (P3-01).
+ * In-memory RecoveryStateManager is ALWAYS the single source of truth.
+ * Storage exceptions (QuotaExceededError, SecurityError, corrupt JSON) are
+ * returned explicitly and never allowed to corrupt or roll back in-memory state.
  */
 const FORBIDDEN_KEYS = new Set(["_latest", "__proto__", "constructor", "prototype"]);
 
-function isSafeKey(key) {
+export function isSafeStorageKey(key) {
   return typeof key === "string" && key.length > 0 && !FORBIDDEN_KEYS.has(key);
 }
 
-export function saveProposalRef(workspaceId, lotId, proposalId, trace = null) {
-  if (!isSafeKey(workspaceId) || !isSafeKey(lotId) || !isSafeKey(proposalId)) return;
-  try {
-    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
-    const wsMap =
-      Object.prototype.hasOwnProperty.call(all, workspaceId) && all[workspaceId] && typeof all[workspaceId] === "object"
-        ? all[workspaceId]
-        : {};
-    wsMap[lotId] = { proposalId, lotId, workspaceId, trace, savedAt: new Date().toISOString() };
-    all[workspaceId] = wsMap;
-    sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
-  } catch {
-    // Ignore storage errors.
+// In-memory authoritative fallback mirror for direct store.js callers & tests.
+const memoryProposalRefs = new Map();
+const clearedWorkspaceSet = new Set();
+
+function memKey(workspaceId, lotId) {
+  return `${workspaceId}::${lotId}`;
+}
+
+export function resetMemoryProposalStore() {
+  memoryProposalRefs.clear();
+  clearedWorkspaceSet.clear();
+}
+
+export function persistProposalRef(workspaceId, lotId, proposalId, trace = null) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId) || !isSafeStorageKey(proposalId)) {
+    return { ok: false, error: "invalid_key" };
   }
+  const entry = { proposalId, lotId, workspaceId, trace, savedAt: new Date().toISOString() };
+  try {
+    const raw = sessionStorage.getItem(PROPOSAL_MAP_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    const safeAll = all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(safeAll, workspaceId) &&
+      safeAll[workspaceId] &&
+      typeof safeAll[workspaceId] === "object" &&
+      !Array.isArray(safeAll[workspaceId])
+        ? safeAll[workspaceId]
+        : {};
+    wsMap[lotId] = entry;
+    safeAll[workspaceId] = wsMap;
+    sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(safeAll));
+    return { ok: true, error: null, entry };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_write_failed", entry };
+  }
+}
+
+export function readPersistedProposalRef(workspaceId, lotId) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) {
+    return { ref: null, error: null };
+  }
+  try {
+    const raw = sessionStorage.getItem(PROPOSAL_MAP_KEY);
+    if (!raw) return { ref: null, error: null };
+    const all = JSON.parse(raw);
+    if (!all || typeof all !== "object" || !Object.prototype.hasOwnProperty.call(all, workspaceId)) {
+      return { ref: null, error: null };
+    }
+    const wsMap = all[workspaceId];
+    if (!wsMap || typeof wsMap !== "object" || !Object.prototype.hasOwnProperty.call(wsMap, lotId)) {
+      return { ref: null, error: null };
+    }
+    const ref = wsMap[lotId];
+    if (!ref || typeof ref !== "object" || !isSafeStorageKey(ref.proposalId)) {
+      return { ref: null, error: null };
+    }
+    if (ref.workspaceId && ref.workspaceId !== workspaceId) return { ref: null, error: null };
+    if (ref.lotId && ref.lotId !== lotId) return { ref: null, error: null };
+    return { ref: { ...ref, workspaceId, lotId }, error: null };
+  } catch (err) {
+    return { ref: null, error: err?.name || err?.message || "storage_read_failed" };
+  }
+}
+
+export function removePersistedWorkspaceProposals(workspaceId) {
+  if (!isSafeStorageKey(workspaceId)) return { ok: false, error: "invalid_key" };
+  try {
+    const raw = sessionStorage.getItem(PROPOSAL_MAP_KEY);
+    if (!raw) return { ok: true, error: null };
+    const all = JSON.parse(raw);
+    if (all && typeof all === "object" && Object.prototype.hasOwnProperty.call(all, workspaceId)) {
+      delete all[workspaceId];
+      sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_write_failed" };
+  }
+}
+
+export function saveProposalRef(workspaceId, lotId, proposalId, trace = null) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId) || !isSafeStorageKey(proposalId)) {
+    return { ok: false, error: "invalid_key" };
+  }
+  const res = persistProposalRef(workspaceId, lotId, proposalId, trace);
+  memoryProposalRefs.set(memKey(workspaceId, lotId), res.entry);
+  return res;
 }
 
 export function getProposalRef(workspaceId, lotId) {
-  if (!isSafeKey(workspaceId) || !isSafeKey(lotId)) return null;
-  try {
-    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
-    if (!Object.prototype.hasOwnProperty.call(all, workspaceId)) return null;
-    const wsMap = all[workspaceId];
-    if (!wsMap || typeof wsMap !== "object") return null;
-    if (!Object.prototype.hasOwnProperty.call(wsMap, lotId)) return null;
-    const ref = wsMap[lotId];
-    if (!ref || typeof ref !== "object" || !ref.proposalId) return null;
-    if (ref.workspaceId && ref.workspaceId !== workspaceId) return null;
-    if (ref.lotId && ref.lotId !== lotId) return null;
-    return ref;
-  } catch {
-    return null;
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) return null;
+  const key = memKey(workspaceId, lotId);
+  if (memoryProposalRefs.has(key)) {
+    return memoryProposalRefs.get(key);
   }
+  if (clearedWorkspaceSet.has(workspaceId)) return null;
+  const { ref } = readPersistedProposalRef(workspaceId, lotId);
+  if (ref) {
+    memoryProposalRefs.set(key, ref);
+  }
+  return ref;
 }
 
 export function clearWorkspaceProposals(workspaceId) {
-  if (!workspaceId) return;
-  try {
-    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
-    delete all[workspaceId];
-    sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
-  } catch {
-    // Ignore storage errors.
+  if (!isSafeStorageKey(workspaceId)) return { ok: false, error: "invalid_key" };
+  clearedWorkspaceSet.add(workspaceId);
+  const prefix = `${workspaceId}::`;
+  for (const k of Array.from(memoryProposalRefs.keys())) {
+    if (k.startsWith(prefix)) memoryProposalRefs.delete(k);
   }
+  return removePersistedWorkspaceProposals(workspaceId);
 }
 
 function openDraftDb() {

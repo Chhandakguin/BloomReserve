@@ -139,3 +139,13 @@ export function pendingRecoveryStatus(state, prop) {
   if (state.proposalNeedsReconcile && state.reportedTerminalStatus) return state.reportedTerminalStatus;
   return isProposalClientExpired(prop) ? "expired" : null;
 }
+
+// Suppress contradictory active financial claims whenever status is terminal-reported,
+// client-expired, or locked in an unresolved reconciliation state (Invariant 5).
+export function shouldSuppressActiveFinancialClaims(state, prop) {
+  if (!prop) return true;
+  if (pendingRecoveryStatus(state, prop)) return true;
+  if (isHistoricalProposalStatus(prop.status)) return true;
+  if (state.proposalUnresolvedLocked) return true;
+  return false;
+}

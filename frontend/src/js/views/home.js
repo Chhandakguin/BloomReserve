@@ -19,6 +19,7 @@ import {
   isProposalBoundToContext,
   isProposalClientExpired,
   selectAuthoritativeExplanation,
+  shouldSuppressActiveFinancialClaims,
 } from "../recovery.js";
 
 function renderRecoveryPanel(state, lot, d) {
@@ -98,12 +99,13 @@ function renderRecoveryPanel(state, lot, d) {
 }
 
 function renderProposalBody(state, prop, lot, d, reported) {
-  const isHistorical = Boolean(reported) || isHistoricalProposalStatus(prop.status);
+  const suppressFinancials = shouldSuppressActiveFinancialClaims(state, prop);
+  const isHistorical = suppressFinancials || isHistoricalProposalStatus(prop.status);
   const clientExpired = isProposalClientExpired(prop);
   const needsReconcile = Boolean(
     state.proposalNeedsReconcile || state.busy.proposalRefresh || clientExpired
   );
-  const explanationText = reported ? null : selectAuthoritativeExplanation(
+  const explanationText = reported || state.proposalUnresolvedLocked ? null : selectAuthoritativeExplanation(
     prop,
     state.lang,
     state.authoritativeTts,

@@ -14,6 +14,7 @@ import {
   isProposalBoundToContext,
   isProposalClientExpired,
   selectAuthoritativeExplanation,
+  shouldSuppressActiveFinancialClaims,
 } from "../recovery.js";
 
 export function renderExplainability(state) {
@@ -23,7 +24,8 @@ export function renderExplainability(state) {
     ? state.activeProposal
     : null;
   const reported = pendingRecoveryStatus(state, prop);
-  const trace = prop && !reported ? state.activeProposalTrace || prop.trace || null : null;
+  const suppressTrace = Boolean(reported || state.proposalUnresolvedLocked);
+  const trace = prop && !suppressTrace ? state.activeProposalTrace || prop.trace || null : null;
 
   return `<div class="flex flex-col gap-6">
     <header class="flex items-center justify-between gap-2 border-b border-outline/20 pb-3">
@@ -58,13 +60,15 @@ export function renderExplainability(state) {
 
 function renderAuditBody(state, prop, trace, d, reported) {
   const isPlaying = state.audioPlayingId === prop.id;
-  const allocs = !reported && Array.isArray(prop.allocations_json) ? prop.allocations_json : [];
-  const isHistorical = Boolean(reported) || isHistoricalProposalStatus(prop.status);
+  const suppressFinancials = shouldSuppressActiveFinancialClaims(state, prop);
+  const suppressDetails = Boolean(reported || state.proposalUnresolvedLocked);
+  const allocs = !suppressDetails && Array.isArray(prop.allocations_json) ? prop.allocations_json : [];
+  const isHistorical = suppressFinancials || isHistoricalProposalStatus(prop.status);
   const clientExpired = isProposalClientExpired(prop);
   const needsReconcile = Boolean(
     state.proposalNeedsReconcile || state.busy.proposalRefresh || clientExpired
   );
-  const explanation = reported ? null : selectAuthoritativeExplanation(
+  const explanation = suppressDetails ? null : selectAuthoritativeExplanation(
     prop,
     state.lang,
     state.authoritativeTts,
@@ -169,7 +173,7 @@ function renderAuditBody(state, prop, trace, d, reported) {
            </div>`
     }
 
-    ${reported ? "" : `<details class="rounded-lg bg-surface p-3 mt-1">
+    ${suppressDetails ? "" : `<details class="rounded-lg bg-surface p-3 mt-1">
       <summary class="font-label text-label-sm font-semibold text-on-surface cursor-pointer min-h-[48px] flex items-center">${esc(d.traceTitle)}</summary>
       <pre class="mt-2 text-xs overflow-x-auto text-on-surface-variant whitespace-pre-wrap break-words">${esc(
         JSON.stringify(trace || { proposal_id: prop.id, unallocated_kg: prop.unallocated_kg, allocations: allocs }, null, 2)
