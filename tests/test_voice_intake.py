@@ -965,3 +965,166 @@ def test_truncated_and_header_only_wav_rejected_before_stt_calls() -> None:
     finally:
         client.__exit__(None, None, None)
         engine.dispose()
+
+
+def test_p2_04_extreme_exponents_oversized_and_boundary_harvest_decimals() -> None:
+    """P2-04 regression: enforce HarvestLot NUMERIC(10,3)/(12,2) bounds before quantization."""
+    base = {
+        "flower_type": "marigold",
+        "total_kg": 100,
+        "quantity_unit_mentioned": True,
+        "storage_condition": "shaded",
+        "district": "Jalpaiguri",
+        "min_acceptable_price_per_kg": 40,
+        "fallback_net_per_kg": 15,
+        "detected_language": "bn",
+        "missing_or_unresolved_fields": [],
+        "ambiguity_flags": [],
+        "clarification_prompt_bn": None,
+    }
+
+    # 1. Extreme exponents & oversized quantities (including rounding past 9999999.999)
+    for bad_kg, expected_flag in (
+        (1e30, "out_of_range_total_kg"),
+        (1e308, "out_of_range_total_kg"),
+        ("1e1000", "out_of_range_total_kg"),
+        (10_000_000, "out_of_range_total_kg"),
+        ("9999999.9999", "out_of_range_total_kg"),
+        (1e-300, "underflow_total_kg"),
+        ("1e-1000", "underflow_total_kg"),
+        (float("inf"), "non_finite_total_kg"),
+        (float("nan"), "non_finite_total_kg"),
+    ):
+        norm = normalize_and_validate_extraction({**base, "total_kg": bad_kg})
+        assert norm.draft.total_kg is None
+        assert "total_kg" in norm.missing_required_fields
+        assert expected_flag in norm.ambiguity_flags
+
+    # 2. Extreme exponents & oversized prices (including rounding past 9999999999.99)
+    for bad_price, expected_flag in (
+        (1e30, "out_of_range_min_acceptable_price_per_kg"),
+        ("1e1000", "out_of_range_min_acceptable_price_per_kg"),
+        (10_000_000_000, "out_of_range_min_acceptable_price_per_kg"),
+        ("9999999999.999", "out_of_range_min_acceptable_price_per_kg"),
+        (1e-300, "underflow_min_acceptable_price_per_kg"),
+    ):
+        norm = normalize_and_validate_extraction(
+            {**base, "min_acceptable_price_per_kg": bad_price}
+        )
+        assert norm.draft.min_acceptable_price_per_kg is None
+        assert "min_acceptable_price_per_kg" in norm.missing_required_fields
+        assert expected_flag in norm.ambiguity_flags
+
+    # Positive sub-paisa fallback must not fabricate 0.00; explicit 0.00 is allowed
+    norm_tiny_fb = normalize_and_validate_extraction({**base, "fallback_net_per_kg": 1e-300})
+    assert norm_tiny_fb.draft.fallback_net_per_kg is None
+    assert "underflow_fallback_net_per_kg" in norm_tiny_fb.ambiguity_flags
+
+    norm_zero_fb = normalize_and_validate_extraction({**base, "fallback_net_per_kg": 0})
+    assert norm_zero_fb.draft.fallback_net_per_kg == Decimal("0.00")
+    assert norm_zero_fb.ambiguity_flags == []
+
+    # 3. Valid exact HarvestLot schema boundaries (lower and upper) accepted & persistable
+    for kg_val, min_p_val, fb_val in (
+        ("0.001", "0.01", "0.00"),
+        ("9999999.999", "9999999999.99", "9999999999.99"),
+    ):
+        norm_ok = normalize_and_validate_extraction(
+            {
+                **base,
+                "total_kg": kg_val,
+                "min_acceptable_price_per_kg": min_p_val,
+                "fallback_net_per_kg": fb_val,
+            }
+        )
+        assert norm_ok.draft.total_kg == Decimal(kg_val)
+        assert norm_ok.draft.min_acceptable_price_per_kg == Decimal(min_p_val)
+        assert norm_ok.draft.fallback_net_per_kg == Decimal(fb_val)
+        assert norm_ok.missing_required_fields == []
+        assert norm_ok.ambiguity_flags == []
+
+    # 4. End-to-end /api/voice/stt-extract with extreme LLM numbers returns 200 (never 500)
+    #    and upper-boundary valid draft saves cleanly via POST /api/harvests (201).
+    primary = FakeSTTClient(
+        [
+            STTResult(
+                transcript="একশো কেজি গাঁদা ফুল আছে ছায়ায়",
+                detected_language_code="bn-IN",
+                provider_name="gnani_prisma_v3",
+                provider_model="prisma-v3.0",
+                latency_ms=20.0,
+            ),
+            STTResult(
+                transcript="গাঁদা ফুল আছে ছায়ায়",
+                detected_language_code="bn-IN",
+                provider_name="gnani_prisma_v3",
+                provider_model="prisma-v3.0",
+                latency_ms=20.0,
+            ),
+        ]
+    )
+    extractor = FakeExtractionClient(
+        [
+            {
+                **base,
+                "total_kg": 1e30,
+                "min_acceptable_price_per_kg": 1e50,
+                "fallback_net_per_kg": 1e-300,
+            },
+            {
+                **base,
+                "total_kg": "9999999.999",
+                "min_acceptable_price_per_kg": "9999999999.99",
+                "fallback_net_per_kg": "9999999999.99",
+            },
+        ]
+    )
+    client, headers, engine = _setup_farmer_client(
+        stt_primary=primary,
+        stt_fallback=None,
+        extraction_client=extractor,
+        tts_client=None,
+    )
+    try:
+        r_ext = client.post(
+            "/api/voice/stt-extract",
+            headers=headers,
+            files={"audio": ("clip.wav", _make_wav_bytes(), "audio/wav")},
+            data={"include_tts_confirmation": "false"},
+        )
+        assert r_ext.status_code == 200
+        b_ext = r_ext.json()
+        assert b_ext["ready_for_confirmation"] is False
+        assert b_ext["draft"]["total_kg"] is None
+        assert b_ext["draft"]["min_acceptable_price_per_kg"] is None
+        assert b_ext["draft"]["fallback_net_per_kg"] is None
+        assert "total_kg" in b_ext["missing_required_fields"]
+        assert "min_acceptable_price_per_kg" in b_ext["missing_required_fields"]
+
+        r_max = client.post(
+            "/api/voice/stt-extract",
+            headers=headers,
+            files={"audio": ("clip.wav", _make_wav_bytes(), "audio/wav")},
+            data={"include_tts_confirmation": "false"},
+        )
+        assert r_max.status_code == 200
+        draft = r_max.json()["draft"]
+        r_save = client.post(
+            "/api/harvests",
+            headers=headers,
+            json={
+                "client_request_id": str(uuid.uuid4()),
+                "flower_type": draft["flower_type"],
+                "total_kg": str(draft["total_kg"]),
+                "storage_condition": draft["storage_condition"],
+                "district": draft["district"],
+                "min_acceptable_price_per_kg": str(draft["min_acceptable_price_per_kg"]),
+                "fallback_net_per_kg": str(draft["fallback_net_per_kg"]),
+            },
+        )
+        assert r_save.status_code == 201
+        assert Decimal(r_save.json()["total_kg"]) == Decimal("9999999.999")
+        assert Decimal(r_save.json()["min_acceptable_price_per_kg"]) == Decimal("9999999999.99")
+    finally:
+        client.__exit__(None, None, None)
+        engine.dispose()

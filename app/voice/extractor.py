@@ -28,6 +28,9 @@ from app.voice.providers import (
 
 _KG_QUANTUM = Decimal("0.001")
 _INR_QUANTUM = Decimal("0.01")
+# Exact inclusive upper bounds matching `HarvestLot` QuantizedDecimal(10, 3) and QuantizedDecimal(12, 2).
+_MAX_HARVEST_KG = Decimal("9999999.999")
+_MAX_HARVEST_PRICE_INR = Decimal("9999999999.99")
 
 _REQUIRED_EXTRACTION_KEYS = frozenset(
     {
@@ -173,6 +176,7 @@ def _parse_optional_decimal(
     value: Any,
     *,
     quantum: Decimal,
+    max_value: Decimal,
     allow_zero: bool,
     field_name: str,
     ambiguity_flags: list[str],
@@ -198,8 +202,20 @@ def _parse_optional_decimal(
         if dec <= Decimal("0"):
             ambiguity_flags.append(f"non_positive_{field_name}")
             return None
-    quantized = dec.quantize(quantum, rounding=ROUND_HALF_UP)
-    if not allow_zero and quantized <= Decimal("0"):
+    # Enforce schema upper bound BEFORE quantization so extreme exponents (e.g. 1e30)
+    # never reach `Decimal.quantize()` and raise uncaught `InvalidOperation`.
+    if dec > max_value:
+        ambiguity_flags.append(f"out_of_range_{field_name}")
+        return None
+    try:
+        quantized = dec.quantize(quantum, rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        ambiguity_flags.append(f"invalid_{field_name}_precision")
+        return None
+    if quantized > max_value:
+        ambiguity_flags.append(f"out_of_range_{field_name}")
+        return None
+    if dec > Decimal("0") and quantized <= Decimal("0"):
         ambiguity_flags.append(f"underflow_{field_name}")
         return None
     return quantized
@@ -375,6 +391,7 @@ def normalize_and_validate_extraction(
     total_kg = _parse_optional_decimal(
         raw_payload.get("total_kg"),
         quantum=_KG_QUANTUM,
+        max_value=_MAX_HARVEST_KG,
         allow_zero=False,
         field_name="total_kg",
         ambiguity_flags=ambiguity_flags,
@@ -398,6 +415,7 @@ def normalize_and_validate_extraction(
     min_price = _parse_optional_decimal(
         raw_payload.get("min_acceptable_price_per_kg"),
         quantum=_INR_QUANTUM,
+        max_value=_MAX_HARVEST_PRICE_INR,
         allow_zero=False,
         field_name="min_acceptable_price_per_kg",
         ambiguity_flags=ambiguity_flags,
@@ -405,6 +423,7 @@ def normalize_and_validate_extraction(
     fallback_price = _parse_optional_decimal(
         raw_payload.get("fallback_net_per_kg"),
         quantum=_INR_QUANTUM,
+        max_value=_MAX_HARVEST_PRICE_INR,
         allow_zero=True,
         field_name="fallback_net_per_kg",
         ambiguity_flags=ambiguity_flags,
