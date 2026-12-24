@@ -6,6 +6,7 @@ pydantic-settings>=2.3.0
 python-dotenv>=1.0.0
 httpx>=0.27.0
 groq>=1.0.0
+sarvamai>=0.1.52
 Pillow>=11.0.0
 python-multipart>=0.0.18
 psycopg[binary]>=3.2.0

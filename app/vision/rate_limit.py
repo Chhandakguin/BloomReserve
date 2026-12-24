@@ -31,8 +31,10 @@ class SlidingWindowRateLimiter:
         workspace_id: uuid.UUID,
         *,
         max_requests: int,
+        error_factory: Callable[[str, int], Exception] | None = None,
+        limit_label: str = "Vision inspection",
     ) -> None:
-        """Record a request for `workspace_id` or raise `VisionRateLimitExceededError`."""
+        """Record a request for `workspace_id` or raise on rate-limit exhaustion."""
         now = self._clock()
         cutoff = now - self._window_seconds
         with self._lock:
@@ -46,8 +48,11 @@ class SlidingWindowRateLimiter:
                 retry_after = max(
                     1, math.ceil((bucket[0] + self._window_seconds) - now)
                 )
+                msg = f"{limit_label} rate limit exceeded ({max_requests} requests per minute)."
+                if error_factory is not None:
+                    raise error_factory(msg, retry_after)
                 raise VisionRateLimitExceededError(
-                    f"Vision inspection rate limit exceeded ({max_requests} requests per minute).",
+                    msg,
                     retry_after_seconds=retry_after,
                 )
             bucket.append(now)

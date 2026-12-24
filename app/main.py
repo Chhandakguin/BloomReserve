@@ -16,6 +16,7 @@ from app.api.harvests import router as harvests_router
 from app.api.orders import router as orders_router
 from app.api.recovery import router as recovery_router
 from app.api.sessions import router as sessions_router
+from app.api.voice import router as voice_router
 from app.config import Settings, get_settings
 from app.db.session import (
     check_db_connection,
@@ -27,6 +28,14 @@ from app.db.session import (
 from app.risk.weather import WeatherClient
 from app.vision.guard import VisionModelClient
 from app.vision.rate_limit import SlidingWindowRateLimiter
+from app.voice.providers import (
+    ProviderPacer,
+    VoiceExtractionClient,
+    VoiceSTTClient,
+    VoiceTTSClient,
+)
+
+_UNSET: Any = object()
 
 
 def create_app(
@@ -34,6 +43,10 @@ def create_app(
     settings: Settings | None = None,
     vision_client: VisionModelClient | None = None,
     weather_client: WeatherClient | None = None,
+    stt_primary_client: VoiceSTTClient | None = None,
+    stt_fallback_client: VoiceSTTClient | None = _UNSET,
+    voice_extraction_client: VoiceExtractionClient | None = None,
+    tts_client: VoiceTTSClient | None = _UNSET,
 ) -> FastAPI:
     """Create and configure the BloomReserve FastAPI application."""
     active_settings = settings or get_settings()
@@ -58,6 +71,18 @@ def create_app(
     application.state.vision_rate_limiter = SlidingWindowRateLimiter()
     application.state.vision_client = vision_client
     application.state.weather_client = weather_client
+    application.state.voice_rate_limiter = SlidingWindowRateLimiter()
+    application.state.gnani_pacer = ProviderPacer(
+        min_interval_seconds=active_settings.gnani_min_interval_seconds
+    )
+    application.state.stt_primary_client = stt_primary_client
+    application.state.stt_fallback_client_set = stt_fallback_client is not _UNSET
+    application.state.stt_fallback_client = (
+        None if stt_fallback_client is _UNSET else stt_fallback_client
+    )
+    application.state.voice_extraction_client = voice_extraction_client
+    application.state.tts_client_set = tts_client is not _UNSET
+    application.state.tts_client = None if tts_client is _UNSET else tts_client
 
     if engine is not None:
         injected_factory = create_session_factory(engine)
@@ -73,6 +98,7 @@ def create_app(
 
     application.include_router(sessions_router)
     application.include_router(harvests_router)
+    application.include_router(voice_router)
     application.include_router(buyers_router)
     application.include_router(orders_router)
     application.include_router(recovery_router)

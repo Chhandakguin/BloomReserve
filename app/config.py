@@ -3,6 +3,7 @@
 from functools import lru_cache
 import secrets
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +17,33 @@ _PLACEHOLDER_SECRETS = frozenset(
     }
 )
 _EPHEMERAL_TEST_SECRET = secrets.token_hex(32)
+
+
+_DEFAULT_GNANI_VACHANA_URL = "https://api.vachana.ai"
+_LEGACY_MISCONFIGURED_GNANI_HOSTS = frozenset(
+    {
+        "api.gnani.ai",
+        "indus.sarvam.ai",
+        "api.sarvam.ai",
+    }
+)
+
+
+def normalize_gnani_api_url(gnani_api_url: str) -> str:
+    """Normalize Gnani Vachana REST base URL.
+
+    Corrects blank values and known misconfigured legacy entries
+    (`https://api.gnani.ai`, `https://indus.sarvam.ai/`) to
+    `https://api.vachana.ai`, while preserving custom/test hosts.
+    """
+    raw = gnani_api_url.strip().rstrip("/")
+    if not raw:
+        return _DEFAULT_GNANI_VACHANA_URL
+    parsed = urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    if host in _LEGACY_MISCONFIGURED_GNANI_HOSTS:
+        return _DEFAULT_GNANI_VACHANA_URL
+    return raw
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -84,7 +112,23 @@ class Settings(BaseSettings):
     vision_max_pixels: int = Field(default=25_000_000, ge=4096, le=100_000_000)
     vision_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
     gnani_api_key: SecretStr = SecretStr("")
-    gnani_api_url: str = ""
+    gnani_api_url: str = _DEFAULT_GNANI_VACHANA_URL
+    gnani_stt_model: str = "prisma-v3.0"
+    gnani_tts_model: str = "timbre-v3.0"
+    gnani_tts_voice: str = "Shivani"
+    gnani_min_interval_seconds: float = Field(default=1.05, ge=0.0, le=10.0)
+    sarvam_api_key: SecretStr = SecretStr("")
+    sarvam_stt_model: str = "saaras:v4"
+    groq_extraction_model: str = "openai/gpt-oss-20b"
+    voice_max_audio_bytes: int = Field(
+        default=10 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024
+    )
+    voice_max_duration_seconds: float = Field(default=30.0, gt=0.0, le=60.0)
+    voice_stt_timeout_seconds: float = Field(default=12.0, gt=0.0, le=30.0)
+    voice_extraction_timeout_seconds: float = Field(default=12.0, gt=0.0, le=30.0)
+    voice_tts_timeout_seconds: float = Field(default=10.0, gt=0.0, le=30.0)
+    voice_total_timeout_seconds: float = Field(default=30.0, gt=0.0, le=60.0)
+    voice_rate_limit_per_minute: int = Field(default=15, ge=1, le=600)
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_timeout_seconds: float = Field(default=8.0, gt=0.0, le=30.0)
     open_meteo_max_stale_minutes: int = Field(default=180, ge=5, le=1440)
@@ -93,6 +137,11 @@ class Settings(BaseSettings):
     def normalized_database_url(self) -> str:
         """Return the normalized SQLAlchemy database URL."""
         return normalize_database_url(self.database_url)
+
+    @property
+    def normalized_gnani_api_url(self) -> str:
+        """Return the normalized Gnani Vachana REST API base URL."""
+        return normalize_gnani_api_url(self.gnani_api_url)
 
     def get_session_signing_key(self) -> bytes:
         """Return validated HMAC-SHA256 signing key bytes.

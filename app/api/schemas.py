@@ -453,3 +453,61 @@ class ApproveRecoveryResponse(BaseModel):
     orders: list[OrderResponse]
     confirmed_revenue_inr: Decimal
     pending_external_offer_net_inr: Decimal
+
+
+class HarvestVoiceDraftSchema(BaseModel):
+    """Editable harvest creation draft extracted from farmer voice input."""
+
+    flower_type: FlowerType | None = None
+    total_kg: Decimal | None = None
+    storage_condition: StorageCondition | None = None
+    district: str | None = None
+    min_acceptable_price_per_kg: Decimal | None = None
+    fallback_net_per_kg: Decimal | None = None
+
+
+class VoiceConfirmationAudioSchema(BaseModel):
+    """Spoken Bengali TTS confirmation returned alongside text confirmation."""
+
+    mime_type: str
+    container: Literal["mp3", "wav"]
+    audio_base64: str
+    byte_length: int
+    provider_name: str
+    provider_model: str
+    voice: str
+    latency_ms: float
+
+
+class VoiceSTTExtractResponse(BaseModel):
+    """Response contract for `POST /api/voice/stt-extract` (BR01 draft-only intake)."""
+
+    transcript: str
+    detected_language: Literal["bn", "hi", "en", "mixed"]
+    stt_provider: str
+    stt_model: str
+    stt_detected_language_code: str | None = None
+    fallback_used: bool
+    fallback_reason: str | None = None
+    fallback_adopted: bool | None = None
+    extraction_model: str
+    audio_container: str
+    audio_duration_seconds: float | None = None
+    audio_byte_length: int
+    container_mismatch_corrected: bool
+    draft: HarvestVoiceDraftSchema
+    quantity_unit_mentioned: bool
+    missing_required_fields: list[str] = Field(default_factory=list)
+    optional_recommended_fields: list[str] = Field(default_factory=list)
+    ambiguity_flags: list[str] = Field(default_factory=list)
+    ready_for_confirmation: bool
+    confirmation_text_bn: str
+    confirmation_text_en: str
+    tts_status: Literal["ok", "unavailable", "skipped"]
+    confirmation_audio: VoiceConfirmationAudioSchema | None = None
+    stt_latency_ms: float
+    fallback_stt_latency_ms: float | None = None
+    extraction_latency_ms: float
+    total_latency_ms: float
+    requires_farmer_confirmation: Literal[True] = True
+    persisted: Literal[False] = False

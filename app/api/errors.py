@@ -21,6 +21,14 @@ from app.vision.errors import (
     VisionProviderUnavailableError,
     VisionRateLimitExceededError,
 )
+from app.voice.errors import (
+    AudioPayloadTooLargeError,
+    InvalidAudioUploadError,
+    VoiceMalformedResponseError,
+    VoiceOperationError,
+    VoiceProviderUnavailableError,
+    VoiceRateLimitExceededError,
+)
 
 
 def raise_http_from_domain_error(exc: DomainOperationError) -> NoReturn:
@@ -69,6 +77,40 @@ def raise_http_from_vision_error(exc: VisionOperationError) -> NoReturn:
             detail=str(exc),
         ) from exc
     if isinstance(exc, VisionProviderUnavailableError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=str(exc),
+    ) from exc
+
+
+def raise_http_from_voice_error(exc: VoiceOperationError) -> NoReturn:
+    """Translate a `VoiceOperationError` into the appropriate `HTTPException`."""
+    if isinstance(exc, AudioPayloadTooLargeError):
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, InvalidAudioUploadError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, VoiceRateLimitExceededError):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    if isinstance(exc, VoiceMalformedResponseError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, VoiceProviderUnavailableError):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
