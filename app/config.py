@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=28800, ge=1, le=86400)
     session_cookie_name: str = "bloomreserve_session"
 
+    # Phase 1.4 recovery proposal validity window
+    recovery_proposal_ttl_seconds: int = Field(default=900, ge=1, le=86400)
+
     # Phase 2+ external AI / voice API keys
     groq_api_key: SecretStr = SecretStr("")
     gnani_api_key: SecretStr = SecretStr("")

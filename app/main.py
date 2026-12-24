@@ -11,6 +11,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from app.api.buyers import router as buyers_router
+from app.api.harvests import router as harvests_router
+from app.api.orders import router as orders_router
+from app.api.recovery import router as recovery_router
 from app.api.sessions import router as sessions_router
 from app.config import Settings, get_settings
 from app.db.session import (
@@ -60,6 +64,10 @@ def create_app(
         application.dependency_overrides[get_db] = _override_get_db
 
     application.include_router(sessions_router)
+    application.include_router(harvests_router)
+    application.include_router(buyers_router)
+    application.include_router(orders_router)
+    application.include_router(recovery_router)
 
     @application.get("/health", tags=["system"])
     def health() -> Any:

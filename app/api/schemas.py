@@ -1,0 +1,350 @@
+"""Pydantic request/response schemas with strict Decimal scale validation."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any, Literal
+import uuid
+
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+
+from app.db.models import (
+    Buyer,
+    BuyerType,
+    FlowerType,
+    HarvestLot,
+    Order,
+    OrderStatus,
+    RecoveryProposal,
+    RecoveryProposalStatus,
+    StorageCondition,
+    TriggerReason,
+)
+
+_KG_QUANTUM = Decimal("0.001")
+_INR_QUANTUM = Decimal("0.01")
+
+
+def _parse_strict_decimal(v: Any) -> Decimal:
+    if isinstance(v, bool) or v is None:
+        raise ValueError("Boolean or null is not a valid decimal number")
+    if isinstance(v, Decimal):
+        dec = v
+    elif isinstance(v, (int, float, str)):
+        try:
+            dec = Decimal(str(v))
+        except InvalidOperation as exc:
+            raise ValueError(f"Invalid decimal value: {v!r}") from exc
+    else:
+        raise ValueError(f"Unsupported decimal type: {type(v).__name__}")
+    if not dec.is_finite():
+        raise ValueError("Decimal value must be finite")
+    return dec
+
+
+def _check_kg_scale(dec: Decimal) -> Decimal:
+    q = dec.quantize(_KG_QUANTUM)
+    if q != dec:
+        raise ValueError("Weight value exceeds 3 decimal places (0.001 kg precision)")
+    return q
+
+
+def _check_inr_scale(dec: Decimal) -> Decimal:
+    q = dec.quantize(_INR_QUANTUM)
+    if q != dec:
+        raise ValueError("Currency value exceeds 2 decimal places (0.01 INR precision)")
+    return q
+
+
+KgDecimal = Annotated[
+    Decimal,
+    BeforeValidator(_parse_strict_decimal),
+    AfterValidator(_check_kg_scale),
+]
+InrDecimal = Annotated[
+    Decimal,
+    BeforeValidator(_parse_strict_decimal),
+    AfterValidator(_check_inr_scale),
+]
+
+
+class HarvestCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_request_id: uuid.UUID
+    flower_type: FlowerType
+    total_kg: KgDecimal = Field(gt=Decimal("0"))
+    storage_condition: StorageCondition = StorageCondition.AMBIENT
+    harvested_at: datetime | None = None
+    district: str | None = Field(default=None, max_length=128)
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lng: float | None = Field(default=None, ge=-180.0, le=180.0)
+    min_acceptable_price_per_kg: InrDecimal = Field(
+        default=Decimal("0.00"), ge=Decimal("0")
+    )
+    fallback_net_per_kg: InrDecimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+
+
+class HarvestLotResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    client_request_id: uuid.UUID
+    flower_type: FlowerType
+    total_kg: Decimal
+    available_kg: Decimal
+    reserved_kg: Decimal
+    confirmed_sold_kg: Decimal
+    pending_external_offer_kg: Decimal
+    harvested_at: datetime
+    storage_condition: StorageCondition
+    district: str | None
+    lat: float | None
+    lng: float | None
+    min_acceptable_price_per_kg: Decimal
+    fallback_net_per_kg: Decimal
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm_lot(cls, lot: HarvestLot) -> HarvestLotResponse:
+        return cls(
+            id=lot.id,
+            workspace_id=lot.workspace_id,
+            client_request_id=lot.client_request_id,
+            flower_type=FlowerType(lot.flower_type),
+            total_kg=lot.total_kg,
+            available_kg=lot.available_kg,
+            reserved_kg=lot.reserved_kg,
+            confirmed_sold_kg=lot.confirmed_sold_kg,
+            pending_external_offer_kg=lot.pending_external_offer_kg,
+            harvested_at=lot.harvested_at,
+            storage_condition=StorageCondition(lot.storage_condition),
+            district=lot.district,
+            lat=lot.lat,
+            lng=lot.lng,
+            min_acceptable_price_per_kg=lot.min_acceptable_price_per_kg,
+            fallback_net_per_kg=lot.fallback_net_per_kg,
+            version=lot.version,
+            created_at=lot.created_at,
+            updated_at=lot.updated_at,
+        )
+
+
+class BuyerCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    buyer_type: BuyerType
+    phone: str | None = Field(default=None, max_length=32)
+    flower_type: FlowerType
+    price_per_kg: InrDecimal = Field(ge=Decimal("0"))
+    variable_cost_per_kg: InrDecimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    fixed_trip_cost: InrDecimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
+    distance_km: float | None = Field(default=None, ge=0.0)
+    max_capacity_kg: KgDecimal = Field(gt=Decimal("0"))
+    remaining_capacity_kg: KgDecimal | None = Field(default=None, ge=Decimal("0"))
+    deadline_at: datetime
+    expires_at: datetime
+    auto_match_authorized: bool = False
+    is_active: bool = True
+
+
+class BuyerUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    price_per_kg: InrDecimal | None = Field(default=None, ge=Decimal("0"))
+    variable_cost_per_kg: InrDecimal | None = Field(default=None, ge=Decimal("0"))
+    fixed_trip_cost: InrDecimal | None = Field(default=None, ge=Decimal("0"))
+    remaining_capacity_kg: KgDecimal | None = Field(default=None, ge=Decimal("0"))
+    deadline_at: datetime | None = None
+    expires_at: datetime | None = None
+    auto_match_authorized: bool | None = None
+    is_active: bool | None = None
+
+
+class BuyerResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    buyer_type: BuyerType
+    is_synthetic_demo: bool
+    phone: str | None
+    flower_type: FlowerType
+    price_per_kg: Decimal
+    variable_cost_per_kg: Decimal
+    fixed_trip_cost: Decimal
+    distance_km: float | None
+    max_capacity_kg: Decimal
+    remaining_capacity_kg: Decimal
+    deadline_at: datetime
+    expires_at: datetime
+    auto_match_authorized: bool
+    is_active: bool
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm_buyer(cls, buyer: Buyer) -> BuyerResponse:
+        return cls(
+            id=buyer.id,
+            workspace_id=buyer.workspace_id,
+            name=buyer.name,
+            buyer_type=BuyerType(buyer.buyer_type),
+            is_synthetic_demo=buyer.is_synthetic_demo,
+            phone=buyer.phone,
+            flower_type=FlowerType(buyer.flower_type),
+            price_per_kg=buyer.price_per_kg,
+            variable_cost_per_kg=buyer.variable_cost_per_kg,
+            fixed_trip_cost=buyer.fixed_trip_cost,
+            distance_km=buyer.distance_km,
+            max_capacity_kg=buyer.max_capacity_kg,
+            remaining_capacity_kg=buyer.remaining_capacity_kg,
+            deadline_at=buyer.deadline_at,
+            expires_at=buyer.expires_at,
+            auto_match_authorized=buyer.auto_match_authorized,
+            is_active=buyer.is_active,
+            version=buyer.version,
+            created_at=buyer.created_at,
+            updated_at=buyer.updated_at,
+        )
+
+
+class OrderCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    harvest_lot_id: uuid.UUID
+    buyer_id: uuid.UUID
+    quantity_kg: KgDecimal = Field(gt=Decimal("0"))
+    expected_lot_version: int | None = Field(default=None, ge=1)
+    expected_buyer_version: int | None = Field(default=None, ge=1)
+
+
+class OrderResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    harvest_lot_id: uuid.UUID
+    buyer_id: uuid.UUID
+    quantity_kg: Decimal
+    unit_price: Decimal
+    fixed_trip_cost: Decimal
+    variable_cost_per_kg: Decimal
+    expected_net_inr: Decimal
+    status: OrderStatus
+    expires_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm_order(cls, order: Order) -> OrderResponse:
+        return cls(
+            id=order.id,
+            workspace_id=order.workspace_id,
+            harvest_lot_id=order.harvest_lot_id,
+            buyer_id=order.buyer_id,
+            quantity_kg=order.quantity_kg,
+            unit_price=order.unit_price,
+            fixed_trip_cost=order.fixed_trip_cost,
+            variable_cost_per_kg=order.variable_cost_per_kg,
+            expected_net_inr=order.expected_net_inr,
+            status=OrderStatus(order.status),
+            expires_at=order.expires_at,
+            created_at=order.created_at,
+            updated_at=order.updated_at,
+        )
+
+
+class RecoveryProposalResponse(BaseModel):
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    harvest_lot_id: uuid.UUID
+    trigger_reason: TriggerReason
+    unallocated_kg: Decimal
+    status: RecoveryProposalStatus
+    allocations_json: list[dict[str, Any]]
+    total_net_inr: Decimal
+    fallback_remaining_kg: Decimal
+    fallback_net_inr: Decimal
+    confirmed_revenue_inr: Decimal
+    projected_standing_net_inr: Decimal
+    unconfirmed_external_offer_net_inr: Decimal
+    explanation_en: str | None
+    explanation_bn: str | None
+    explanation_hi: str | None
+    expires_at: datetime
+    created_at: datetime
+    trace: dict[str, Any] | None = None
+
+    @classmethod
+    def from_orm_proposal(
+        cls,
+        proposal: RecoveryProposal,
+        *,
+        trace: dict[str, Any] | None = None,
+    ) -> RecoveryProposalResponse:
+        standing_net = Decimal("0.00")
+        external_net = Decimal("0.00")
+        for item in proposal.allocations_json or []:
+            net = Decimal(str(item.get("net_inr", "0.00")))
+            if item.get("buyer_type") == BuyerType.STANDING_PLATFORM.value:
+                standing_net += net
+            else:
+                external_net += net
+
+        # Confirmed revenue on the proposal itself is always 0.00 unless approved_executed;
+        # even when viewing an approved proposal, external offers are never confirmed.
+        confirmed = (
+            standing_net
+            if proposal.status == RecoveryProposalStatus.APPROVED_EXECUTED.value
+            else Decimal("0.00")
+        )
+        projected_standing = (
+            Decimal("0.00")
+            if proposal.status == RecoveryProposalStatus.APPROVED_EXECUTED.value
+            else standing_net
+        )
+
+        return cls(
+            id=proposal.id,
+            workspace_id=proposal.workspace_id,
+            harvest_lot_id=proposal.harvest_lot_id,
+            trigger_reason=TriggerReason(proposal.trigger_reason),
+            unallocated_kg=proposal.unallocated_kg,
+            status=RecoveryProposalStatus(proposal.status),
+            allocations_json=proposal.allocations_json,
+            total_net_inr=proposal.total_net_inr,
+            fallback_remaining_kg=proposal.fallback_remaining_kg,
+            fallback_net_inr=proposal.fallback_net_inr,
+            confirmed_revenue_inr=confirmed,
+            projected_standing_net_inr=projected_standing,
+            unconfirmed_external_offer_net_inr=external_net,
+            explanation_en=proposal.explanation_en,
+            explanation_bn=proposal.explanation_bn,
+            explanation_hi=proposal.explanation_hi,
+            expires_at=proposal.expires_at,
+            created_at=proposal.created_at,
+            trace=trace,
+        )
+
+
+class OrderCancelResponse(BaseModel):
+    order: OrderResponse
+    harvest_lot: HarvestLotResponse
+    recovery_proposal: RecoveryProposalResponse
+
+
+class ProposeRecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trigger_reason: Literal["manual_recheck", "surplus_risk"] = "manual_recheck"
+    include_external_contacts: bool = True
+
+
+class ApproveRecoveryResponse(BaseModel):
+    proposal: RecoveryProposalResponse
+    harvest_lot: HarvestLotResponse
+    orders: list[OrderResponse]
+    confirmed_revenue_inr: Decimal
+    pending_external_offer_net_inr: Decimal

@@ -34,7 +34,7 @@ def create_db_engine(database_url: str | None = None, *, echo: bool | None = Non
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
 
     if _is_sqlite_url(url):
-        engine_kwargs["connect_args"] = {"check_same_thread": False}
+        engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
         if _is_sqlite_memory_url(url):
             engine_kwargs["poolclass"] = StaticPool
     else:
@@ -50,6 +50,7 @@ def create_db_engine(database_url: str | None = None, *, echo: bool | None = Non
             cursor = dbapi_connection.cursor()
             try:
                 cursor.execute("PRAGMA foreign_keys = ON")
+                cursor.execute("PRAGMA busy_timeout = 10000")
                 if not is_memory:
                     cursor.execute("PRAGMA journal_mode = WAL")
             finally:
