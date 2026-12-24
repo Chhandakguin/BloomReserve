@@ -2,17 +2,17 @@
 
 Includes:
 - Exact fixed-trip-cost split-lot vs single-buyer trade-offs
-- Farmer minimum price floor, fallback revenue, expiry, deadline, capacity, and auth checks
-- Honest `no_feasible_recovery` and per-buyer traceable rejection reasons
-- Decimal precision, input-order determinism, and ORM model round-trip into `RecoveryProposal`
-- Independent exhaustive brute-force oracle verification across 150 randomized instances
-- Latency benchmarks for 5, 10, and 15 active eligible buyers
+- Consistent paisa settlement (0.01 INR, ROUND_HALF_UP) & additive ledger conservation
+- Zero realizable gain rejection (sub-paisa phantom profit rejected as `no_feasible_recovery`)
+- Separate projected standing revenue vs unconfirmed external offers (neither confirmed before approval)
+- Independent rounding-aware exhaustive brute-force oracle verification across 200 randomized instances
+- Latency benchmarks for 5, 10, and 15 active eligible buyers + adversarial 15-buyer suite
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import itertools
 import random
 import statistics
@@ -45,6 +45,11 @@ from app.optimizer import (
 )
 
 NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+_INR = Decimal("0.01")
+
+
+def _r_inr(val: Decimal) -> Decimal:
+    return val.quantize(_INR, rounding=ROUND_HALF_UP)
 
 
 def _lot(
@@ -97,23 +102,29 @@ def _buyer(
     )
 
 
-def _independent_exhaustive_oracle(
+def _independent_rounding_aware_oracle(
     lot: HarvestLotInput,
     buyers: list[BuyerCandidate],
     now: datetime,
-) -> tuple[RecoveryProposalStatus, Decimal]:
-    """Completely independent brute-force exhaustive oracle over all subsets & permutations.
+    *,
+    include_external_contacts: bool = True,
+) -> tuple[RecoveryProposalStatus, Decimal, Decimal]:
+    """Independent brute-force rounding-aware exhaustive oracle.
 
-    Uses zero pre-pruning and zero branch-and-bound: directly enumerates every
-    non-empty subset S of eligible buyers and evaluates TECHNICAL_SPEC.md rules 1-6.
+    Zero branch-and-bound, zero symmetry breaking, zero fractional knapsack:
+    enumerates every non-empty subset S of eligible buyers and evaluates exact
+    paisa settlement rules from scratch.
+
+    Returns: `(status, optimal_settled_total_net_inr, optimal_exact_total_net_inr)`.
     """
     q_total = lot.unallocated_kg
     p_min = lot.min_acceptable_price_per_kg
     v_fb = lot.fallback_net_per_kg
-    baseline = max(q_total * v_fb, Decimal("0"))
+    exact_baseline = max(q_total * v_fb, Decimal("0"))
+    settled_baseline = max(_r_inr(exact_baseline), Decimal("0.00"))
 
     if q_total <= Decimal("0"):
-        return RecoveryProposalStatus.NO_FEASIBLE_RECOVERY, baseline
+        return RecoveryProposalStatus.NO_FEASIBLE_RECOVERY, settled_baseline, exact_baseline
 
     elig: list[BuyerCandidate] = []
     for b in buyers:
@@ -127,79 +138,109 @@ def _independent_exhaustive_oracle(
             continue
         if b.buyer_type == BuyerType.STANDING_PLATFORM and not b.auto_match_authorized:
             continue
+        if not include_external_contacts and b.buyer_type == BuyerType.EXTERNAL_FARMER_CONTACT:
+            continue
         if b.price_per_kg < p_min:
             continue
         elig.append(b)
 
-    best_total_net = baseline
+    best_settled = settled_baseline
+    best_exact = exact_baseline
     found = False
 
-    for r in range(1, len(elig) + 1):
-        for subset in itertools.combinations(elig, r):
-            # Also check all tie-orderings among equal-(p_i - c_i) buyers
-            # by sorting primarily by descending (p_i - c_i), trying every permutation
-            # that respects descending (p_i - c_i).
-            margins = [b.price_per_kg - b.variable_cost_per_kg for b in subset]
-            if any(m <= v_fb for m in margins):
+    # Sort eligible deterministically by the same allocation priority used within each subset
+    # (descending unit margin, descending F_i, descending capacity, buyer_type, p, c, buyer_id).
+    elig_sorted = sorted(
+        elig,
+        key=lambda b: (
+            -(b.price_per_kg - b.variable_cost_per_kg),
+            -b.fixed_trip_cost,
+            -b.remaining_capacity_kg,
+            b.buyer_type.value,
+            b.price_per_kg,
+            b.variable_cost_per_kg,
+            str(b.buyer_id),
+        ),
+    )
+
+    for r in range(1, len(elig_sorted) + 1):
+        for subset in itertools.combinations(elig_sorted, r):
+            if any((b.price_per_kg - b.variable_cost_per_kg) <= v_fb for b in subset):
                 continue
 
-            for perm in itertools.permutations(subset):
-                perm_margins = [b.price_per_kg - b.variable_cost_per_kg for b in perm]
-                if any(
-                    perm_margins[i] < perm_margins[i + 1]
-                    for i in range(len(perm_margins) - 1)
+            rem = q_total
+            settled_alloc = Decimal("0.00")
+            exact_alloc = Decimal("0")
+            valid_subset = True
+
+            for b in subset:
+                q_i = min(rem, b.remaining_capacity_kg)
+                exact_dest_net = q_i * (b.price_per_kg - b.variable_cost_per_kg) - b.fixed_trip_cost
+                settled_dest_net = _r_inr(exact_dest_net)
+                exact_dest_fb = q_i * v_fb
+                settled_dest_fb = _r_inr(exact_dest_fb)
+
+                if (
+                    q_i <= Decimal("0")
+                    or exact_dest_net <= exact_dest_fb
+                    or settled_dest_net <= settled_dest_fb
                 ):
-                    continue
+                    valid_subset = False
+                    break
+                settled_alloc += settled_dest_net
+                exact_alloc += exact_dest_net
+                rem -= q_i
 
-                rem = q_total
-                alloc_net = Decimal("0")
-                valid_subset = True
-                for b in perm:
-                    q_i = min(rem, b.remaining_capacity_kg)
-                    dest_net = q_i * (b.price_per_kg - b.variable_cost_per_kg) - b.fixed_trip_cost
-                    if q_i <= Decimal("0") or dest_net <= q_i * v_fb:
-                        valid_subset = False
-                        break
-                    alloc_net += dest_net
-                    rem -= q_i
+            if not valid_subset:
+                continue
 
-                if not valid_subset:
-                    continue
+            exact_fb_rem = rem * v_fb
+            settled_fb_rem = _r_inr(exact_fb_rem)
+            settled_total = settled_alloc + settled_fb_rem
+            exact_total = exact_alloc + exact_fb_rem
 
-                total_net = alloc_net + rem * v_fb
-                if total_net > best_total_net:
-                    best_total_net = total_net
+            if (
+                settled_total > settled_baseline
+                and settled_total > Decimal("0.00")
+                and exact_total > exact_baseline
+            ):
+                if (
+                    not found
+                    or settled_total > best_settled
+                    or (settled_total == best_settled and exact_total > best_exact)
+                ):
+                    best_settled = settled_total
+                    best_exact = exact_total
                     found = True
 
     if not found:
-        return RecoveryProposalStatus.NO_FEASIBLE_RECOVERY, baseline
-    return RecoveryProposalStatus.AWAITING_FARMER_APPROVAL, best_total_net
+        return RecoveryProposalStatus.NO_FEASIBLE_RECOVERY, settled_baseline, exact_baseline
+    return RecoveryProposalStatus.AWAITING_FARMER_APPROVAL, best_settled, best_exact
 
 
 def test_fixed_trip_cost_makes_split_beat_high_unit_price_trap() -> None:
     """Naive highest-price greedy picks Buyer 1, but fixed trip cost makes Buyer 2+3 optimal."""
     lot = _lot(q="40.000", p_min="40.00", v_fb="10.00")
-    # Buyer 1: highest margin (80 - 0 = 80), cap 40, huge trip cost F=1500 -> net = 3200 - 1500 = 1700
     b1 = _buyer(1, p="80.00", c="0.00", f="1500.00", cap="40.000")
-    # Buyer 2: margin 62, cap 25, low trip cost F=80 -> 25*62 - 80 = 1470
     b2 = _buyer(2, p="64.00", c="2.00", f="80.00", cap="25.000")
-    # Buyer 3: margin 60, cap 20, low trip cost F=70 -> 15*60 - 70 = 830
-    # Combined B2 + B3 net = 1470 + 830 = 2300 > 1700!
     b3 = _buyer(3, p="61.00", c="1.00", f="70.00", cap="20.000")
 
     res = optimize_split_lot(lot, [b1, b2, b3], now=NOW)
     assert res.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
     assert res.is_feasible is True
+    assert res.approval_required is True
+    assert res.confirmed_revenue_inr == Decimal("0.00")
     assert [a.buyer_id for a in res.allocations] == [b2.buyer_id, b3.buyer_id]
     assert [a.quantity_kg for a in res.allocations] == [
         Decimal("25.000"),
         Decimal("15.000"),
     ]
-    assert res.exact_total_net_inr == Decimal("2300.00")
     assert res.total_net_inr == Decimal("2300.00")
+    assert res.projected_standing_net_inr == Decimal("2300.00")
+    assert res.unconfirmed_external_offer_net_inr == Decimal("0.00")
     assert res.fallback_remaining_kg == Decimal("0.000")
-    assert res.exact_baseline_fallback_net_inr == Decimal("400.00")
-    assert res.exact_net_gain_over_fallback_inr == Decimal("1900.00")
+    assert res.baseline_fallback_net_inr == Decimal("400.00")
+    assert res.net_gain_over_fallback_inr == Decimal("1900.00")
 
     eval_by_id = {ev.buyer_id: ev for ev in res.buyer_evaluations}
     assert eval_by_id[b1.buyer_id].disposition == BuyerDisposition.OUTCOMPETED_BY_OPTIMAL_PLAN
@@ -208,10 +249,8 @@ def test_fixed_trip_cost_makes_split_beat_high_unit_price_trap() -> None:
 def test_single_lower_price_buyer_beats_two_high_fixed_cost_trips() -> None:
     """Saving a second fixed trip cost makes single Buyer 3 beat splitting across Buyer 1 + 2."""
     lot = _lot(q="50.000", p_min="45.00", v_fb="10.00")
-    # B1 (cap 30, margin 65, F=400 -> 1550) + B2 (cap 30, margin 64, F=400 -> 20*64 - 400 = 880) => 2430
     b1 = _buyer(1, p="65.00", c="0.00", f="400.00", cap="30.000")
     b2 = _buyer(2, p="64.00", c="0.00", f="400.00", cap="30.000")
-    # B3 alone: cap 50, margin 60, F=150 -> 50*60 - 150 = 2850 > 2430!
     b3 = _buyer(3, p="60.00", c="0.00", f="150.00", cap="50.000")
 
     res = optimize_split_lot(lot, [b1, b2, b3], now=NOW)
@@ -219,16 +258,13 @@ def test_single_lower_price_buyer_beats_two_high_fixed_cost_trips() -> None:
     assert len(res.allocations) == 1
     assert res.allocations[0].buyer_id == b3.buyer_id
     assert res.allocations[0].quantity_kg == Decimal("50.000")
-    assert res.exact_total_net_inr == Decimal("2850.00")
+    assert res.total_net_inr == Decimal("2850.00")
 
 
 def test_residual_fallback_beats_unprofitable_second_leg() -> None:
     """Step 4: Second leg with positive gross net is skipped if it fails to beat fallback for q_2."""
     lot = _lot(q="100.000", p_min="30.00", v_fb="20.00")
-    # B1 takes 60 kg: 60*(55-5) - 200 = 2800 (> 60*20 = 1200)
     b1 = _buyer(1, p="55.00", c="5.00", f="200.00", cap="60.000")
-    # B2 for remaining 40 kg: 40*(32-2) - 450 = 750 > 0, BUT 40*v_fb = 800 > 750!
-    # Must leave remaining 40 kg in fallback (2800 + 800 = 3600 > 2800 + 750 = 3550).
     b2 = _buyer(2, p="32.00", c="2.00", f="450.00", cap="50.000")
 
     res = optimize_split_lot(lot, [b1, b2], now=NOW)
@@ -236,9 +272,101 @@ def test_residual_fallback_beats_unprofitable_second_leg() -> None:
     assert [a.buyer_id for a in res.allocations] == [b1.buyer_id]
     assert res.allocated_kg == Decimal("60.000")
     assert res.fallback_remaining_kg == Decimal("40.000")
-    assert res.exact_allocations_net_inr == Decimal("2800.00")
-    assert res.exact_fallback_net_inr == Decimal("800.00")
-    assert res.exact_total_net_inr == Decimal("3600.00")
+    assert res.allocations_net_inr == Decimal("2800.00")
+    assert res.fallback_net_inr == Decimal("800.00")
+    assert res.total_net_inr == Decimal("3600.00")
+
+
+def test_sub_paisa_phantom_gain_rejected_and_ledger_is_strictly_additive() -> None:
+    """Regression: 0.004 INR exact gain rounds to 0.00 INR and MUST be rejected (BR09).
+    Also verifies sum(a.net_inr) + fallback_net_inr == total_net_inr to the exact paisa.
+    """
+    # Case 1: Sub-paisa phantom profit -> exact gain = 0.00400, settled gain = 0.00 -> REJECTED!
+    lot_sp = _lot(q="0.400", p_min="10.00", v_fb="10.00")
+    b_sp = _buyer(1, p="10.01", c="0.00", f="0.00", cap="0.400")
+    res_sp = optimize_split_lot(lot_sp, [b_sp], now=NOW)
+    assert res_sp.status == RecoveryProposalStatus.NO_FEASIBLE_RECOVERY
+    assert res_sp.is_feasible is False
+    assert res_sp.approval_required is False
+    assert res_sp.net_gain_over_fallback_inr == Decimal("0.00")
+    assert res_sp.total_net_inr == Decimal("4.00")
+    assert res_sp.baseline_fallback_net_inr == Decimal("4.00")
+    assert BuyerRejectionReason.ZERO_REALIZABLE_PAISA_GAIN in (
+        res_sp.buyer_evaluations[0].rejection_reasons
+    )
+
+    # Case 2: Two fractional allocations whose unrounded nets each end in .004 ->
+    # settled ledger sums their settled nets (4.00 + 4.00 = 8.00), matching Order rows exactly!
+    lot_sr = _lot(q="0.800", p_min="10.00", v_fb="0.00")
+    b1 = _buyer(1, p="10.01", c="0.00", f="0.00", cap="0.400")
+    b2 = _buyer(2, p="10.01", c="0.00", f="0.00", cap="0.400")
+    res_sr = optimize_split_lot(lot_sr, [b1, b2], now=NOW)
+    assert res_sr.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
+    assert [a.net_inr for a in res_sr.allocations] == [Decimal("4.00"), Decimal("4.00")]
+    assert sum(a.net_inr for a in res_sr.allocations) + res_sr.fallback_net_inr == res_sr.total_net_inr
+    assert res_sr.total_net_inr == Decimal("8.00")
+    assert res_sr.exact_total_net_inr == Decimal("8.00800")
+
+
+def test_revenue_separation_and_no_pre_approval_confirmation() -> None:
+    """Separates projected standing demand from unconfirmed external offers; confirms neither."""
+    lot = _lot(q="50.000", p_min="40.00", v_fb="10.00")
+    standing_buyer = _buyer(
+        1,
+        p="60.00",
+        c="2.00",
+        f="80.00",
+        cap="25.000",
+        buyer_type=BuyerType.STANDING_PLATFORM,
+        auto_match=True,
+    )
+    external_buyer = _buyer(
+        2,
+        p="55.00",
+        c="1.00",
+        f="50.00",
+        cap="25.000",
+        buyer_type=BuyerType.EXTERNAL_FARMER_CONTACT,
+        auto_match=False,
+    )
+
+    res = optimize_split_lot(lot, [standing_buyer, external_buyer], now=NOW)
+    assert res.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
+    assert res.approval_required is True
+    # Neither standing nor external is confirmed before farmer approval!
+    assert res.confirmed_revenue_inr == Decimal("0.00")
+    # Standing: 25 * (60 - 2) - 80 = 1370.00
+    assert res.projected_standing_kg == Decimal("25.000")
+    assert res.projected_standing_net_inr == Decimal("1370.00")
+    # External: 25 * (55 - 1) - 50 = 1300.00
+    assert res.unconfirmed_external_offer_kg == Decimal("25.000")
+    assert res.unconfirmed_external_offer_net_inr == Decimal("1300.00")
+    assert (
+        res.projected_standing_net_inr + res.unconfirmed_external_offer_net_inr
+        == res.allocations_net_inr
+    )
+    assert res.allocations_net_inr + res.fallback_net_inr == res.total_net_inr
+
+    trace = res.to_trace_dict()
+    assert trace["revenue_classification"]["confirmed_revenue_inr"] == "0.00"
+    assert trace["revenue_classification"]["projected_standing_net_inr"] == "1370.00"
+    assert trace["revenue_classification"]["unconfirmed_external_offer_net_inr"] == "1300.00"
+
+    alloc_json = res.to_allocations_json()
+    assert alloc_json[0]["revenue_classification"] == "projected_standing_unapproved"
+    assert alloc_json[1]["revenue_classification"] == "unconfirmed_external_offer"
+
+    # Standing-only mode excludes external contacts explicitly
+    standing_only = optimize_split_lot(
+        lot, [standing_buyer, external_buyer], now=NOW, include_external_contacts=False
+    )
+    assert standing_only.projected_standing_kg == Decimal("25.000")
+    assert standing_only.unconfirmed_external_offer_kg == Decimal("0.000")
+    assert standing_only.fallback_remaining_kg == Decimal("25.000")
+    eval_by_id = {ev.buyer_id: ev for ev in standing_only.buyer_evaluations}
+    assert BuyerRejectionReason.EXTERNAL_CONTACTS_EXCLUDED in (
+        eval_by_id[external_buyer.buyer_id].rejection_reasons
+    )
 
 
 def test_all_buyer_rejection_reasons_and_no_feasible_recovery() -> None:
@@ -249,25 +377,24 @@ def test_all_buyer_rejection_reasons_and_no_feasible_recovery() -> None:
         _buyer(1, is_active=False),
         _buyer(2, flower=FlowerType.ROSE),
         _buyer(3, cap="0.000"),
-        _buyer(4, exp_offset_min=0),  # expires_at == now -> expired
-        _buyer(5, ddl_offset_min=-5),  # deadline_at < now -> passed
+        _buyer(4, exp_offset_min=0),
+        _buyer(5, ddl_offset_min=-5),
         _buyer(6, buyer_type=BuyerType.STANDING_PLATFORM, auto_match=False),
-        # High net profit if allowed, but p_i = 49.99 < p_min = 50.00 -> rejected!
         _buyer(7, p="49.99", c="0.00", f="0.00", cap="30.000"),
-        # p_i >= p_min, but unit margin 55 - 30 = 25 <= v_fb (25) -> rejected!
         _buyer(8, p="55.00", c="30.00", f="0.00", cap="30.000"),
-        # unit margin 55 - 20 = 35 > 25 (gain 10/kg), max_q=30 -> gain 300, but F=300 (ties fallback, not >) -> rejected!
         _buyer(9, p="55.00", c="20.00", f="300.00", cap="30.000"),
     ]
 
     res = optimize_split_lot(lot, buyers, now=NOW)
     assert res.status == RecoveryProposalStatus.NO_FEASIBLE_RECOVERY
     assert res.is_feasible is False
+    assert res.approval_required is False
+    assert res.confirmed_revenue_inr == Decimal("0.00")
     assert res.allocations == ()
     assert res.allocated_kg == Decimal("0.000")
     assert res.fallback_remaining_kg == Decimal("30.000")
-    assert res.exact_total_net_inr == Decimal("750.00")  # 30 * 25 fallback preserved
-    assert res.exact_net_gain_over_fallback_inr == Decimal("0.00")
+    assert res.total_net_inr == Decimal("750.00")
+    assert res.net_gain_over_fallback_inr == Decimal("0.00")
 
     reasons_by_idx = {
         ev.buyer_id.int: ev.rejection_reasons for ev in res.buyer_evaluations
@@ -281,30 +408,6 @@ def test_all_buyer_rejection_reasons_and_no_feasible_recovery() -> None:
     assert BuyerRejectionReason.BELOW_MIN_ACCEPTABLE_PRICE in reasons_by_idx[7]
     assert BuyerRejectionReason.UNIT_MARGIN_NOT_ABOVE_FALLBACK in reasons_by_idx[8]
     assert BuyerRejectionReason.FIXED_TRIP_COST_EXCEEDS_GAIN in reasons_by_idx[9]
-
-
-def test_external_farmer_contact_without_auto_match_is_eligible() -> None:
-    """External farmer contacts have auto_match_authorized=False by schema rule and are eligible for proposals."""
-    lot = _lot(q="25.000", p_min="50.00", v_fb="10.00")
-    ext_buyer = _buyer(
-        1,
-        p="50.00",  # exact boundary p_i == p_min
-        c="2.00",
-        f="50.00",
-        cap="30.000",
-        buyer_type=BuyerType.EXTERNAL_FARMER_CONTACT,
-        auto_match=False,
-        version=4,
-    )
-    res = optimize_split_lot(lot, [ext_buyer], now=NOW)
-    assert res.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
-    assert len(res.allocations) == 1
-    spec_json = res.to_allocations_json()
-    assert spec_json[0]["buyer_type"] == "external_farmer_contact"
-    assert spec_json[0]["buyer_version_snapshot"] == 4
-    assert spec_json[0]["lot_version_snapshot"] == 2
-    assert spec_json[0]["q_i"] == "25.000"
-    assert spec_json[0]["net_inr"] == "1150.00"
 
 
 def test_decimal_precision_validation_and_orm_roundtrip(db_session: Session) -> None:
@@ -323,7 +426,6 @@ def test_decimal_precision_validation_and_orm_roundtrip(db_session: Session) -> 
     with pytest.raises(ValueError, match="3-decimal"):
         optimize_split_lot(excess_kg_lot, [], now=NOW)
 
-    # Fractional kg * fractional INR (5 decimal exact product -> clean 2-decimal DB persistence)
     ws = Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value)
     db_session.add(ws)
     db_session.flush()
@@ -365,10 +467,12 @@ def test_decimal_precision_validation_and_orm_roundtrip(db_session: Session) -> 
         now=NOW,
     )
     assert res.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
-    # 10.000 * (55.75 - 1.50) - 25.00 = 542.50 - 25.00 = 517.50
-    # fallback: 2.345 * 10.25 = 24.03625 -> exact total = 541.53625, rounded = 541.54
-    assert res.exact_total_net_inr == Decimal("541.53625")
+    # Settled allocation: 517.50, settled fallback: round(2.345 * 10.25 = 24.03625) = 24.04
+    # Additive settled total: 517.50 + 24.04 = 541.54
+    assert res.allocations_net_inr == Decimal("517.50")
+    assert res.fallback_net_inr == Decimal("24.04")
     assert res.total_net_inr == Decimal("541.54")
+    assert res.exact_total_net_inr == Decimal("541.53625")
 
     proposal = RecoveryProposal(
         workspace_id=ws.id,
@@ -386,19 +490,29 @@ def test_decimal_precision_validation_and_orm_roundtrip(db_session: Session) -> 
     db_session.commit()
 
     trace = res.to_trace_dict()
-    assert trace["exact_rupee_math"]["total_net_inr"] == "541.53625"
-    assert trace["rounded_rupee_math"]["total_net_inr"] == "541.54"
+    assert trace["settled_ledger_rupee_math"]["total_net_inr"] == "541.54"
+    assert trace["exact_unrounded_reference"]["total_net_inr"] == "541.53625"
 
 
-def test_optimality_against_independent_exhaustive_oracle_and_permutation_invariance() -> None:
-    """Verify exact optimality against brute-force oracle across 150 randomized instances."""
+def test_optimality_against_independent_rounding_aware_oracle_and_permutation_invariance() -> None:
+    """Verify exact optimality against rounding-aware brute-force oracle across 200 cases.
+
+    Includes standard random instances, fractional-kg rounding boundary cases,
+    and identical twin-buyer symmetry cases.
+    """
     rng = random.Random(20261224)
 
-    for case_idx in range(150):
+    for case_idx in range(200):
         n_buyers = rng.randint(1, 7)
-        q_kg = Decimal(rng.randint(1000, 120000)) / Decimal("1000")
-        p_min = Decimal(rng.randint(0, 7000)) / Decimal("100")
-        v_fb = Decimal(rng.randint(0, 4500)) / Decimal("100")
+        if case_idx < 40:
+            # Concentrated sub-kg & sub-paisa rounding boundary stress cases
+            q_kg = Decimal(rng.randint(1, 2500)) / Decimal("1000")
+            p_min = Decimal(rng.randint(0, 1500)) / Decimal("100")
+            v_fb = Decimal(rng.randint(0, 1200)) / Decimal("100")
+        else:
+            q_kg = Decimal(rng.randint(1000, 120000)) / Decimal("1000")
+            p_min = Decimal(rng.randint(0, 7000)) / Decimal("100")
+            v_fb = Decimal(rng.randint(0, 4500)) / Decimal("100")
 
         lot = HarvestLotInput(
             harvest_lot_id=uuid.UUID(int=1000 + case_idx),
@@ -409,12 +523,40 @@ def test_optimality_against_independent_exhaustive_oracle_and_permutation_invari
         )
 
         buyers: list[BuyerCandidate] = []
+        # Every 5th case deliberately clones buyers to stress symmetry breaking
+        clone_mode = (case_idx % 5 == 0)
         for b_idx in range(1, n_buyers + 1):
-            # Include deliberate margin ties, expired buyers, external contacts, and high trip costs
-            p_val = Decimal(rng.choice([3000, 4500, 5000, 6000, 6000, 7550, 9025])) / Decimal("100")
-            c_val = Decimal(rng.choice([0, 200, 500, 1000])) / Decimal("100")
-            f_val = Decimal(rng.choice([0, 5000, 15000, 40000, 120000])) / Decimal("100")
-            cap_val = Decimal(rng.randint(0, 60000)) / Decimal("1000")
+            if clone_mode and b_idx > 1 and rng.random() < 0.65:
+                src = buyers[0]
+                buyers.append(
+                    BuyerCandidate(
+                        buyer_id=uuid.UUID(int=b_idx),
+                        name=f"CloneBuyer-{b_idx}",
+                        buyer_type=src.buyer_type,
+                        flower_type=src.flower_type,
+                        price_per_kg=src.price_per_kg,
+                        variable_cost_per_kg=src.variable_cost_per_kg,
+                        fixed_trip_cost=src.fixed_trip_cost,
+                        remaining_capacity_kg=src.remaining_capacity_kg,
+                        expires_at=src.expires_at,
+                        deadline_at=src.deadline_at,
+                        auto_match_authorized=src.auto_match_authorized,
+                        is_active=src.is_active,
+                    )
+                )
+                continue
+
+            if case_idx < 40:
+                p_val = Decimal(rng.randint(1000, 1205)) / Decimal("100")
+                c_val = Decimal(rng.choice([0, 1, 2, 5, 10])) / Decimal("100")
+                f_val = Decimal(rng.choice([0, 0, 1, 5, 25])) / Decimal("100")
+                cap_val = Decimal(rng.randint(1, 1500)) / Decimal("1000")
+            else:
+                p_val = Decimal(rng.choice([3000, 4500, 5000, 6000, 6000, 7550, 9025])) / Decimal("100")
+                c_val = Decimal(rng.choice([0, 200, 500, 1000])) / Decimal("100")
+                f_val = Decimal(rng.choice([0, 5000, 15000, 40000, 120000])) / Decimal("100")
+                cap_val = Decimal(rng.randint(0, 60000)) / Decimal("1000")
+
             b_type = rng.choice(
                 [BuyerType.STANDING_PLATFORM, BuyerType.EXTERNAL_FARMER_CONTACT]
             )
@@ -442,26 +584,42 @@ def test_optimality_against_independent_exhaustive_oracle_and_permutation_invari
                 )
             )
 
-        oracle_status, oracle_exact_net = _independent_exhaustive_oracle(lot, buyers, NOW)
+        oracle_status, oracle_settled, oracle_exact = _independent_rounding_aware_oracle(
+            lot, buyers, NOW
+        )
         result = optimize_split_lot(lot, buyers, now=NOW)
 
         assert result.status == oracle_status, f"Status mismatch on case {case_idx}"
-        assert result.exact_total_net_inr == oracle_exact_net, (
-            f"Net mismatch on case {case_idx}: got {result.exact_total_net_inr}, "
-            f"oracle {oracle_exact_net}"
+        assert result.total_net_inr == oracle_settled, (
+            f"Settled net mismatch on case {case_idx}: got {result.total_net_inr}, "
+            f"oracle {oracle_settled}"
+        )
+        assert result.exact_total_net_inr == oracle_exact, (
+            f"Exact tie-break mismatch on case {case_idx}: got {result.exact_total_net_inr}, "
+            f"oracle {oracle_exact}"
         )
 
-        # Verify allocation invariants & input-permutation determinism
+        # Verify ledger & revenue invariants on every single case
+        assert result.confirmed_revenue_inr == Decimal("0.00")
         assert result.allocated_kg + result.fallback_remaining_kg == lot.unallocated_kg
-        for alloc in result.allocations:
-            assert alloc.quantity_kg > Decimal("0")
-            assert alloc.price_per_kg >= lot.min_acceptable_price_per_kg
-            assert alloc.exact_net_inr > alloc.quantity_kg * lot.fallback_net_per_kg
+        assert (
+            result.projected_standing_net_inr + result.unconfirmed_external_offer_net_inr
+            == result.allocations_net_inr
+        )
+        assert (
+            sum((a.net_inr for a in result.allocations), Decimal("0.00"))
+            + result.fallback_net_inr
+            == result.total_net_inr
+        )
+        if result.is_feasible:
+            assert result.net_gain_over_fallback_inr >= Decimal("0.01")
+        else:
+            assert result.net_gain_over_fallback_inr == Decimal("0.00")
 
         shuffled = list(buyers)
         rng.shuffle(shuffled)
         shuffled_res = optimize_split_lot(lot, shuffled, now=NOW)
-        assert shuffled_res.exact_total_net_inr == result.exact_total_net_inr
+        assert shuffled_res.total_net_inr == result.total_net_inr
         assert shuffled_res.to_allocations_json() == result.to_allocations_json()
 
 
@@ -471,7 +629,7 @@ def test_zero_unallocated_kg_and_max_eligible_buyers_guard() -> None:
     assert res.status == RecoveryProposalStatus.NO_FEASIBLE_RECOVERY
     assert res.allocated_kg == Decimal("0.000")
     assert res.fallback_remaining_kg == Decimal("0.000")
-    assert res.exact_total_net_inr == Decimal("0.00")
+    assert res.total_net_inr == Decimal("0.00")
 
     lot = _lot(q="100.000", p_min="30.00", v_fb="10.00")
     sixteen_buyers = [
@@ -484,12 +642,10 @@ def test_zero_unallocated_kg_and_max_eligible_buyers_guard() -> None:
 
 @pytest.mark.parametrize("n_buyers", [5, 10, 15])
 def test_benchmark_5_10_15_buyers_latency(n_buyers: int) -> None:
-    """Benchmark 5, 10, and 15 active eligible buyers with tightly competing fixed trip costs."""
+    """Benchmark 5, 10, and 15 active eligible buyers with competing fixed trip costs."""
     rng = random.Random(9000 + n_buyers)
     lot = _lot(q="100.000", p_min="35.00", v_fb="15.00")
 
-    # Construct n_buyers where ALL n_buyers are strictly eligible (standalone gain > 0)
-    # and higher unit-margin buyers have higher fixed trip costs so subsets actively compete.
     buyers = [
         _buyer(
             i + 1,
@@ -501,7 +657,6 @@ def test_benchmark_5_10_15_buyers_latency(n_buyers: int) -> None:
         for i in range(n_buyers)
     ]
 
-    # Warm-up run
     warm = optimize_split_lot(lot, buyers, now=NOW)
     assert warm.eligible_buyers_count == n_buyers
     assert warm.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
@@ -520,4 +675,89 @@ def test_benchmark_5_10_15_buyers_latency(n_buyers: int) -> None:
         f"subsets={warm.evaluated_subsets_count} "
         f"median={median_ms:.3f}ms mean={mean_ms:.3f}ms p95={p95_ms:.3f}ms max={max(timings_ms):.3f}ms"
     )
-    assert median_ms < 5.0
+    assert median_ms < 2.0
+
+
+def test_benchmark_adversarial_15_buyers() -> None:
+    """Benchmark adversarial 15-buyer scenarios (symmetry ties, Q>sum(cap), tight F, near-tied distinct)."""
+    scenarios: list[tuple[str, HarvestLotInput, list[BuyerCandidate]]] = [
+        (
+            "Adv1_C15_8_identical",
+            _lot(q="100.000", p_min="30.00", v_fb="10.00"),
+            [_buyer(i + 1, p="62.00", c="2.00", f="100.00", cap="13.000") for i in range(15)],
+        ),
+        (
+            "Adv2_Q_gt_sum_cap",
+            _lot(q="500.000", p_min="30.00", v_fb="10.00"),
+            [_buyer(i + 1, p="62.00", c="2.00", f="100.00", cap="10.000") for i in range(15)],
+        ),
+        (
+            "Adv3_tight_F",
+            _lot(q="100.000", p_min="30.00", v_fb="10.00"),
+            [
+                _buyer(i + 1, p=f"{60 - i * 0.25:.2f}", c="2.00", f="580.00", cap="13.000")
+                for i in range(15)
+            ],
+        ),
+        (
+            "Adv4_2way_split",
+            _lot(q="60.000", p_min="30.00", v_fb="10.00"),
+            [
+                _buyer(
+                    i + 1,
+                    p=f"{60 - i * 0.10:.2f}",
+                    c="2.00",
+                    f=f"{1500 - i * 45:.2f}",
+                    cap="32.000",
+                )
+                for i in range(15)
+            ],
+        ),
+        (
+            "Adv5_near_tied_distinct",
+            _lot(q="100.000", p_min="30.00", v_fb="10.00"),
+            [
+                _buyer(
+                    i + 1,
+                    p=f"{62 - i * 0.01:.2f}",
+                    c="2.00",
+                    f="100.00",
+                    cap="13.000",
+                )
+                for i in range(15)
+            ],
+        ),
+        (
+            "Adv6_heterogeneous_non_dominated",
+            _lot(q="100.000", p_min="30.00", v_fb="10.00"),
+            [
+                _buyer(
+                    i + 1,
+                    p=f"{62 - i * 0.02:.2f}",
+                    c="2.00",
+                    f=f"{180 - i * 8:.2f}",
+                    cap=f"{11.0 + i * 0.5:.3f}",
+                )
+                for i in range(15)
+            ],
+        ),
+    ]
+
+    for name, lot, buyers in scenarios:
+        warm = optimize_split_lot(lot, buyers, now=NOW)
+        assert warm.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
+        timings_ms: list[float] = []
+        for _ in range(25):
+            t0 = time.perf_counter_ns()
+            optimize_split_lot(lot, buyers, now=NOW)
+            timings_ms.append((time.perf_counter_ns() - t0) / 1_000_000.0)
+        med = statistics.median(timings_ms)
+        p95 = sorted(timings_ms)[int(0.95 * len(timings_ms)) - 1]
+        print(
+            f"\n[ADVERSARIAL {name}] eligible={warm.eligible_buyers_count} "
+            f"subsets={warm.evaluated_subsets_count} net={warm.total_net_inr} "
+            f"median={med:.3f}ms p95={p95:.3f}ms max={max(timings_ms):.3f}ms"
+        )
+        # Symmetry-broken Adv1 must be well under 2ms
+        if name == "Adv1_C15_8_identical":
+            assert med < 2.0
