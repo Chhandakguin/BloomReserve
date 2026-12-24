@@ -616,19 +616,19 @@ test("P3-14 (Final localization): Voice HI never leaks BN confirmation, harvest 
       total_kg: "25",
       storage_condition: "shaded",
       district: "Nadia",
-      min_acceptable_price_per_kg: "",
+      min_acceptable_price_per_kg: "40.00",
       fallback_net_per_kg: "0.00",
     },
     voiceResult: {
-      transcript: "25 kilo gulab Nadia",
+      transcript: "25 kilo gulab Nadia 40 taka",
       draft: {
         flower_type: "rose",
         total_kg: "25.000",
         storage_condition: "shaded",
         district: "Nadia",
-        min_acceptable_price_per_kg: null,
+        min_acceptable_price_per_kg: "40.00",
       },
-      missing_required_fields: ["min_acceptable_price_per_kg"],
+      missing_required_fields: [],
       ambiguity_flags: [],
       confirmation_text_bn: "বাংলা_কনফার্মেশন_হিন্দিতে_আসবে_না",
       confirmation_text_en: "Original English confirmation: 25 kg roses in Nadia.",
@@ -748,4 +748,202 @@ test("P3-14 (Final localization): Voice HI never leaks BN confirmation, harvest 
     assert.ok(env.appEl.innerHTML.includes('value="9876543210"'), `phone preserved after switch to ${nextLang}`);
     assert.ok(env.appEl.innerHTML.includes('value="42.500"'), `capacity preserved after switch to ${nextLang}`);
   }
+});
+
+test("P3-14 (Voice review technical field leakage): needsClarification suppresses raw backend confirmation & disclosures across EN, BN, HI while preserving complete drafts", () => {
+  const farmerSession = { workspace_id: "ws-p314-leak", role: "farmer", mode: "demo", expires_at: "2026-12-26T00:00:00Z" };
+  const INTERNAL_IDS = [
+    "min_acceptable_price_per_kg",
+    "total_kg",
+    "flower_type",
+    "storage_condition",
+    "fallback_net_per_kg",
+    "unknown_unit",
+    "missing_unit",
+    "ambiguous_quantity",
+    "ambiguous_price",
+    "multiple_numbers",
+    "low_confidence_stt",
+    "unmapped_secret_field_v9",
+    "unmapped_flag_code_v9",
+  ];
+
+  const extractReviewCardHtml = (fullHtml) => fullHtml.split('<section id="review-form"')[0];
+  const stripHtmlTags = (s) => s.replace(/<[^>]+>/g, " ");
+
+  const baseForm = {
+    client_request_id: "uuid-voice-leak",
+    flower_type: "marigold",
+    total_kg: "30",
+    storage_condition: "shaded",
+    district: "Panskura",
+    min_acceptable_price_per_kg: "",
+    fallback_net_per_kg: "0.00",
+  };
+
+  const leakyConfirmEn =
+    "Draft extracted, but please provide missing fields: min_acceptable_price_per_kg, total_kg (flags: unknown_unit).";
+  const leakyConfirmBn =
+    "খসড়া তৈরি হয়েছে, অনুগ্রহ করে পূরণ করুন: min_acceptable_price_per_kg, total_kg (unknown_unit)।";
+
+  const assertNoLeakInCardOrVisibleText = (fullHtml, label) => {
+    const cardHtml = extractReviewCardHtml(fullHtml);
+    const visibleText = stripHtmlTags(fullHtml);
+    assert.ok(!cardHtml.includes("<details"), `${label}: incomplete draft must not expose expandable disclosures`);
+    assert.ok(!cardHtml.includes(leakyConfirmEn), `${label}: raw EN backend confirmation suppressed`);
+    assert.ok(!cardHtml.includes(leakyConfirmBn), `${label}: raw BN backend confirmation suppressed`);
+    for (const id of INTERNAL_IDS) {
+      assert.ok(!cardHtml.includes(id), `${label}: internal identifier "${id}" leaked in confirmation card`);
+      assert.ok(!visibleText.includes(id), `${label}: internal identifier "${id}" leaked in visible text`);
+    }
+  };
+
+  // 1. Missing required fields only
+  const expectedMissingOnly = {
+    en: "Please provide the missing information: Lowest selling price.",
+    bn: "অনুগ্রহ করে অনুপস্থিত তথ্যটি দিন: সর্বনিম্ন বিক্রির দাম।",
+    hi: "कृपया छूटी हुई जानकारी भरें: न्यूनतम बिक्री मूल्य।",
+  };
+  for (const lang of ["en", "bn", "hi"]) {
+    const html = renderVoice({
+      lang,
+      speechLang: lang,
+      session: farmerSession,
+      harvestForm: baseForm,
+      voiceResult: {
+        transcript: "30 kg marigold Panskura",
+        draft: { flower_type: "marigold", total_kg: "30.000", storage_condition: "shaded", district: "Panskura" },
+        missing_required_fields: ["min_acceptable_price_per_kg"],
+        ambiguity_flags: [],
+        confirmation_text_en: leakyConfirmEn,
+        confirmation_text_bn: leakyConfirmBn,
+        confirmation_audio: { audio_base64: "UklGRg==", mime_type: "audio/mp3" },
+      },
+      voiceRecording: false,
+      voiceSeconds: 0,
+      busy: {},
+      errors: {},
+      notices: {},
+    });
+    assertNoLeakInCardOrVisibleText(html, `missing-only/${lang}`);
+    assert.ok(html.includes(expectedMissingOnly[lang]), `missing-only/${lang}: localized prompt rendered`);
+    assert.ok(html.includes('value="30"') && html.includes('value="Panskura"'), `missing-only/${lang}: extracted values preserved`);
+    assert.ok(html.includes(getDict(lang).listenBn), `missing-only/${lang}: Bengali audio label preserved`);
+  }
+
+  // 2. Ambiguity flags only
+  for (const lang of ["en", "bn", "hi"]) {
+    const html = renderVoice({
+      lang,
+      speechLang: lang,
+      session: farmerSession,
+      harvestForm: { ...baseForm, min_acceptable_price_per_kg: "40.00" },
+      voiceResult: {
+        transcript: "30 marigold Panskura 40",
+        draft: {
+          flower_type: "marigold",
+          total_kg: "30.000",
+          storage_condition: "shaded",
+          district: "Panskura",
+          min_acceptable_price_per_kg: "40.00",
+        },
+        missing_required_fields: [],
+        ambiguity_flags: ["unknown_unit", "ambiguous_price"],
+        confirmation_text_en: leakyConfirmEn,
+        confirmation_text_bn: leakyConfirmBn,
+      },
+      voiceRecording: false,
+      voiceSeconds: 0,
+      busy: {},
+      errors: {},
+      notices: {},
+    });
+    assertNoLeakInCardOrVisibleText(html, `ambiguity-only/${lang}`);
+    assert.ok(html.includes(tAmbiguityFlag(lang, "unknown_unit")), `ambiguity-only/${lang}: mapped unit guidance shown`);
+    assert.ok(html.includes(tAmbiguityFlag(lang, "ambiguous_price")), `ambiguity-only/${lang}: mapped price guidance shown`);
+  }
+
+  // 3. Both missing fields and ambiguity flags
+  for (const lang of ["en", "bn", "hi"]) {
+    const html = renderVoice({
+      lang,
+      speechLang: lang,
+      session: farmerSession,
+      harvestForm: { ...baseForm, total_kg: "" },
+      voiceResult: {
+        transcript: "marigold Panskura",
+        draft: { flower_type: "marigold", storage_condition: "shaded", district: "Panskura" },
+        missing_required_fields: ["total_kg", "min_acceptable_price_per_kg"],
+        ambiguity_flags: ["multiple_numbers"],
+        confirmation_text_en: leakyConfirmEn,
+        confirmation_text_bn: leakyConfirmBn,
+      },
+      voiceRecording: false,
+      voiceSeconds: 0,
+      busy: {},
+      errors: {},
+      notices: {},
+    });
+    assertNoLeakInCardOrVisibleText(html, `both/${lang}`);
+    assert.ok(html.includes(tFieldName(lang, "total_kg")), `both/${lang}: localized quantity field label shown`);
+    assert.ok(html.includes(tFieldName(lang, "min_acceptable_price_per_kg")), `both/${lang}: localized price field label shown`);
+    assert.ok(html.includes(tAmbiguityFlag(lang, "multiple_numbers")), `both/${lang}: localized ambiguity guidance shown`);
+  }
+
+  // 4. Unknown field identifiers and unknown ambiguity flags
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    const html = renderVoice({
+      lang,
+      speechLang: lang,
+      session: farmerSession,
+      harvestForm: baseForm,
+      voiceResult: {
+        transcript: "marigold Panskura",
+        draft: { flower_type: "marigold", district: "Panskura" },
+        missing_required_fields: ["unmapped_secret_field_v9"],
+        ambiguity_flags: ["unmapped_flag_code_v9"],
+        confirmation_text_en: "Missing unmapped_secret_field_v9 and unmapped_flag_code_v9",
+        confirmation_text_bn: "বাকি unmapped_secret_field_v9",
+      },
+      voiceRecording: false,
+      voiceSeconds: 0,
+      busy: {},
+      errors: {},
+      notices: {},
+    });
+    assertNoLeakInCardOrVisibleText(html, `unknown-ids/${lang}`);
+    assert.ok(!html.includes("unmapped_secret_field_v9"), `unknown-ids/${lang}: unknown field ID never rendered anywhere`);
+    assert.ok(!html.includes("unmapped_flag_code_v9"), `unknown-ids/${lang}: unknown flag ID never rendered anywhere`);
+    assert.ok(html.includes(d.provideMissingInfoPrompt(d.genericFieldLabel)), `unknown-ids/${lang}: generic localized field guidance rendered`);
+  }
+
+  // 5. Complete extraction preserves accepted confirmation-language behavior
+  const completeVr = {
+    transcript: "30 kg marigold Panskura 40 rupees",
+    draft: {
+      flower_type: "marigold",
+      total_kg: "30.000",
+      storage_condition: "shaded",
+      district: "Panskura",
+      min_acceptable_price_per_kg: "40.00",
+    },
+    missing_required_fields: [],
+    ambiguity_flags: [],
+    confirmation_text_en: "Confirmed draft: 30 kg marigold in Panskura at ₹40.00/kg.",
+    confirmation_text_bn: "খসড়া প্রস্তুত: পান্সকুড়ায় ৩০ কেজি গাঁদা, ন্যূনতম দাম ₹৪০.০০/কেজি।",
+    confirmation_audio: { audio_base64: "UklGRg==", mime_type: "audio/mp3" },
+  };
+  const completeForm = { ...baseForm, min_acceptable_price_per_kg: "40.00" };
+
+  const enComplete = renderVoice({ lang: "en", speechLang: "en", session: farmerSession, harvestForm: completeForm, voiceResult: completeVr, voiceRecording: false, voiceSeconds: 0, busy: {}, errors: {}, notices: {} });
+  assert.ok(enComplete.includes(completeVr.confirmation_text_en), "complete/en: renders confirmation_text_en");
+
+  const bnComplete = renderVoice({ lang: "bn", speechLang: "bn", session: farmerSession, harvestForm: completeForm, voiceResult: completeVr, voiceRecording: false, voiceSeconds: 0, busy: {}, errors: {}, notices: {} });
+  assert.ok(bnComplete.includes(completeVr.confirmation_text_bn), "complete/bn: renders confirmation_text_bn");
+
+  const hiComplete = renderVoice({ lang: "hi", speechLang: "hi", session: farmerSession, harvestForm: completeForm, voiceResult: completeVr, voiceRecording: false, voiceSeconds: 0, busy: {}, errors: {}, notices: {} });
+  assert.ok(!hiComplete.includes(completeVr.confirmation_text_bn), "complete/hi: never renders Bengali confirmation");
+  assert.ok(hiComplete.includes(getDict("hi").voiceReviewPrompt), "complete/hi: renders Hindi review prompt");
+  assert.ok(hiComplete.includes("मूल पुष्टि विवरण (English)") && hiComplete.includes(completeVr.confirmation_text_en), "complete/hi: renders optional English disclosure");
 });

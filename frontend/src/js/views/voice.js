@@ -95,38 +95,62 @@ export function renderVoice(state) {
                  }
                </div>
                <p class="font-body text-body-md text-on-surface">${esc(vr.transcript)}</p>
-               ${
-                 vr.missing_required_fields && vr.missing_required_fields.length > 0
-                   ? `<p class="font-label text-label-sm text-risk-uncertain font-semibold">${esc(d.missingFieldsLabel)}: ${esc(vr.missing_required_fields.map((k) => tFieldName(state.lang, k)).join(", "))}</p>`
-                   : ""
-               }
-               ${
-                 vr.ambiguity_flags && vr.ambiguity_flags.length > 0
-                   ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(vr.ambiguity_flags.map((k) => tAmbiguityFlag(state.lang, k)).join(", "))}</p>`
-                   : ""
-               }
                ${(() => {
-                 if (state.lang === "en") {
-                   const text = vr.confirmation_text_en || d.voiceReviewPrompt;
-                   return `<p class="font-label text-label-sm text-on-surface">${esc(text)}</p>`;
-                 }
-                 if (state.lang === "hi") {
+                 const needsClarification =
+                   (vr.missing_required_fields?.length ?? 0) > 0 ||
+                   (vr.ambiguity_flags?.length ?? 0) > 0;
+                 const mappedMissing = Array.from(
+                   new Set((vr.missing_required_fields || []).map((k) => tFieldName(state.lang, k)))
+                 );
+                 const mappedAmbiguities = Array.from(
+                   new Set((vr.ambiguity_flags || []).map((k) => tAmbiguityFlag(state.lang, k)))
+                 );
+
+                 const buildStructuredSummary = (targetLang) => {
+                   const td = getDict(targetLang);
                    const draft = vr.draft || {};
                    const parts = [];
-                   if (draft.flower_type) parts.push(`${d.flowerType}: ${tFlower("hi", draft.flower_type)}`);
+                   if (draft.flower_type) parts.push(`${td.flowerType}: ${tFlower(targetLang, draft.flower_type)}`);
                    if (draft.total_kg !== null && draft.total_kg !== undefined && String(draft.total_kg).trim() !== "") {
-                     parts.push(`${d.qtyKg}: ${fmtKg(draft.total_kg)}`);
+                     parts.push(`${td.qtyKg}: ${fmtKg(draft.total_kg)}`);
                    }
-                   if (draft.storage_condition) parts.push(`${d.storageCond} ${tStorage("hi", draft.storage_condition)}`);
-                   if (draft.district) parts.push(`${d.district}: ${draft.district}`);
+                   if (draft.storage_condition) {
+                     parts.push(`${td.storageCond} ${tStorage(targetLang, draft.storage_condition)}`);
+                   }
+                   if (draft.district) parts.push(`${td.district}: ${draft.district}`);
                    if (
                      draft.min_acceptable_price_per_kg !== null &&
                      draft.min_acceptable_price_per_kg !== undefined &&
                      String(draft.min_acceptable_price_per_kg).trim() !== ""
                    ) {
-                     parts.push(`${d.minSellingPriceLabel}: ${fmtInr(draft.min_acceptable_price_per_kg)}/kg`);
+                     parts.push(`${td.minSellingPriceLabel}: ${fmtInr(draft.min_acceptable_price_per_kg)}/kg`);
                    }
-                   const structuredSummary = parts.length > 0 ? `<p class="font-label text-label-sm text-on-surface">${esc(parts.join(" • "))}</p>` : "";
+                   return parts.length > 0
+                     ? `<p class="font-label text-label-sm text-on-surface">${esc(parts.join(" • "))}</p>`
+                     : "";
+                 };
+
+                 // Incomplete or ambiguous draft: NEVER render raw backend confirmation text or disclosures in ANY language.
+                 if (needsClarification) {
+                   const missingHtml =
+                     mappedMissing.length > 0
+                       ? `<p class="font-label text-label-sm text-risk-uncertain font-semibold">${esc(d.provideMissingInfoPrompt(mappedMissing.join(", ")))}</p>`
+                       : "";
+                   const ambiguityHtml =
+                     mappedAmbiguities.length > 0
+                       ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(mappedAmbiguities.join(" "))}</p>`
+                       : "";
+                   const hiSummary = state.lang === "hi" ? buildStructuredSummary("hi") : "";
+                   return `${missingHtml}${ambiguityHtml}<p class="font-label text-label-sm text-on-surface">${esc(d.voiceReviewPrompt)}</p>${hiSummary}`;
+                 }
+
+                 // Complete draft: preserve accepted language-specific confirmation behavior.
+                 if (state.lang === "en") {
+                   const text = vr.confirmation_text_en || d.voiceReviewPrompt;
+                   return `<p class="font-label text-label-sm text-on-surface">${esc(text)}</p>`;
+                 }
+                 if (state.lang === "hi") {
+                   const structuredSummary = buildStructuredSummary("hi");
                    const origEn = vr.confirmation_text_en
                      ? `<details class="rounded-md bg-surface px-3 py-2 mt-1">
                           <summary class="font-label text-label-sm font-medium text-on-surface cursor-pointer">${esc(d.originalConfirmEnTitle)}</summary>

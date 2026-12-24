@@ -144,6 +144,8 @@ const EN = {
   speechAuto: "Auto",
   transcriptLabel: "Recognized Transcript",
   missingFieldsLabel: "Missing required fields",
+  provideMissingInfoPrompt: (fields) => `Please provide the missing information: ${fields}.`,
+  genericFieldLabel: "Required harvest details",
   ambiguityLabel: "Clarify before saving",
   voiceReviewPrompt: "Please review the flower details, quantity, and selling price before saving.",
   originalConfirmEnTitle: "Original confirmation (English)",
@@ -510,6 +512,8 @@ const BN = {
   speechAuto: "স্বয়ংক্রিয়",
   transcriptLabel: "শনাক্তকৃত লেখা",
   missingFieldsLabel: "বাকি প্রয়োজনীয় তথ্য",
+  provideMissingInfoPrompt: (fields) => `অনুগ্রহ করে অনুপস্থিত তথ্যটি দিন: ${fields}।`,
+  genericFieldLabel: "প্রয়োজনীয় ফসলের তথ্য",
   ambiguityLabel: "সংরক্ষণের আগে যাচাই করুন",
   voiceReviewPrompt: "সংরক্ষণের আগে ফুলের তথ্য, পরিমাণ ও বিক্রির দাম যাচাই করুন।",
   originalConfirmEnTitle: "মূল নিশ্চিতকরণ বিবরণ (English)",
@@ -862,6 +866,8 @@ const HI = {
   speechAuto: "स्वचालित",
   transcriptLabel: "पहचाना गया विवरण",
   missingFieldsLabel: "बाकी ज़रूरी जानकारी",
+  provideMissingInfoPrompt: (fields) => `कृपया छूटी हुई जानकारी भरें: ${fields}।`,
+  genericFieldLabel: "आवश्यक फसल विवरण",
   ambiguityLabel: "सहेजने से पहले जाँचें",
   voiceReviewPrompt: "कृपया फूलों की जानकारी, मात्रा और बिक्री की कीमत की जाँच करें।",
   originalConfirmEnTitle: "मूल पुष्टि विवरण (English)",
@@ -1093,12 +1099,18 @@ export function getDict(lang) {
 
 export function tFlower(lang, code) {
   const d = getDict(lang);
-  return (d.flowers && d.flowers[code]) || code || "—";
+  if (code && d.flowers && Object.prototype.hasOwnProperty.call(d.flowers, code)) {
+    return d.flowers[code];
+  }
+  return d.flowers?.other || "—";
 }
 
 export function tStorage(lang, code) {
   const d = getDict(lang);
-  return (d.storage && d.storage[code]) || code || "—";
+  if (code && d.storage && Object.prototype.hasOwnProperty.call(d.storage, code)) {
+    return d.storage[code];
+  }
+  return d.unavailable || "—";
 }
 
 export function tRisk(lang, code) {
@@ -1123,12 +1135,18 @@ export function tOrderStatus(lang, code) {
 
 export function tFieldName(lang, fieldKey) {
   const d = getDict(lang);
-  return (d.fieldLabels && d.fieldLabels[fieldKey]) || fieldKey || "—";
+  if (fieldKey && d.fieldLabels && Object.prototype.hasOwnProperty.call(d.fieldLabels, fieldKey)) {
+    return d.fieldLabels[fieldKey];
+  }
+  return d.genericFieldLabel;
 }
 
 export function tAmbiguityFlag(lang, flagKey) {
   const d = getDict(lang);
-  return (d.ambiguityLabels && d.ambiguityLabels[flagKey]) || d.ambiguityLabels?.low_confidence_stt || "—";
+  if (flagKey && d.ambiguityLabels && Object.prototype.hasOwnProperty.call(d.ambiguityLabels, flagKey)) {
+    return d.ambiguityLabels[flagKey];
+  }
+  return d.ambiguityLabels?.low_confidence_stt || d.voiceReviewPrompt;
 }
 
 export function tWeatherStatus(lang, rawStatus) {
