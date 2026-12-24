@@ -97,6 +97,7 @@ const state = {
   activeProposalTrace: null,
   proposalNeedsReconcile: false,
   authoritativeTts: null,
+  reportedTerminalStatus: null,
   audioPlayingId: null,
   ttsNotice: null,
   offlineDrafts: [],
@@ -107,7 +108,11 @@ const state = {
 
 let activeRecorder = null;
 let workspaceReqSeq = 0;
-let proposalReqSeq = 0;
+// Lot/session changes invalidate all work. TTS and GETs must never supersede a decision.
+let proposalContextSeq = 0;
+let refreshReqSeq = 0;
+let decisionReqSeq = 0;
+let ttsReqSeq = 0;
 let proposalExpiryTimer = null;
 let lastExpiryRefreshKey = null;
 const appEl = document.getElementById("app");
@@ -119,20 +124,32 @@ function clearProposalExpiryTimer() {
   }
 }
 
-function clearActiveProposalState({ keepErrors = false } = {}) {
-  proposalReqSeq += 1;
-  clearProposalExpiryTimer();
+function invalidateProposalAudio() {
+  ttsReqSeq += 1;
+  state.busy.tts = false;
   stopActiveAudio();
+  state.audioPlayingId = null;
+}
+
+function matchesRequestedProposal(prop, lotId, proposalId) {
+  return isProposalBoundToContext(prop, state.session, lotId) && prop.id === proposalId;
+}
+
+function clearActiveProposalState({ keepErrors = false } = {}) {
+  proposalContextSeq += 1;
+  refreshReqSeq += 1;
+  decisionReqSeq += 1;
+  clearProposalExpiryTimer();
+  invalidateProposalAudio();
   state.activeProposal = null;
   state.activeProposalTrace = null;
   state.proposalNeedsReconcile = false;
   state.authoritativeTts = null;
-  state.audioPlayingId = null;
+  state.reportedTerminalStatus = null;
   state.ttsNotice = null;
   state.busy.proposalRefresh = false;
   state.busy.recovery = false;
   state.busy.decision = false;
-  state.busy.tts = false;
   if (!keepErrors) state.errors.recovery = null;
 }
 
@@ -147,7 +164,7 @@ function scheduleProposalExpiryWatch(prop) {
   if (!Number.isFinite(expiresMs) || Date.now() >= expiresMs) {
     state.proposalNeedsReconcile = true;
     state.ttsNotice = getDict(state.lang).proposalExpiredNotice;
-    if (lastExpiryRefreshKey !== expiryKey && !state.busy.proposalRefresh) {
+    if (lastExpiryRefreshKey !== expiryKey) {
       lastExpiryRefreshKey = expiryKey;
       queueMicrotask(() => {
         if (
@@ -198,7 +215,10 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
     return null;
   }
 
-  const pSeq = ++proposalReqSeq;
+  if (state.busy.decision || state.busy.recovery || targetLotId !== state.selectedLotId) return null;
+  if (state.activeProposal && state.activeProposal.id !== proposalId) return null;
+  const pSeq = ++refreshReqSeq;
+  invalidateProposalAudio();
   state.proposalNeedsReconcile = true;
   state.busy.proposalRefresh = true;
   if (reason !== "expired" && reason !== "tts_status_disagreement") {
@@ -209,7 +229,7 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
   try {
     const prop = await api.getRecovery(proposalId);
     // P3-01: Drop superseded or cross-context responses unconditionally.
-    if (pSeq !== proposalReqSeq) return null;
+    if (pSeq !== refreshReqSeq) return null;
     if (
       !state.session ||
       state.session.role !== "farmer" ||
@@ -218,11 +238,10 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
     ) {
       return null;
     }
-    if (!isProposalBoundToContext(prop, state.session, targetLotId) || String(prop.id) !== String(proposalId)) {
-      state.activeProposal = null;
-      state.activeProposalTrace = null;
-      state.proposalNeedsReconcile = false;
+    if (!matchesRequestedProposal(prop, targetLotId, proposalId)) {
+      clearActiveProposalState({ keepErrors: true });
       state.errors.recovery = "Blocked mismatched recovery proposal from server.";
+      render();
       return null;
     }
 
@@ -231,6 +250,20 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
       existingRef && String(existingRef.proposalId) === String(prop.id)
         ? existingRef.trace || null
         : null;
+    // A late pending snapshot cannot reverse a committed decision or a terminal TTS report.
+    if (state.reportedTerminalStatus && prop.status === "awaiting_farmer_approval") {
+      state.errors.recovery = d.reconcileFailed;
+      return null;
+    }
+    if (
+      state.activeProposal &&
+      state.activeProposal.status !== "awaiting_farmer_approval" &&
+      prop.status === "awaiting_farmer_approval"
+    ) {
+      state.proposalNeedsReconcile = false;
+      return state.activeProposal;
+    }
+    state.reportedTerminalStatus = null;
     state.activeProposal = prop;
     state.activeProposalTrace = keepTrace;
     saveProposalRef(wsId, targetLotId, prop.id, keepTrace);
@@ -238,15 +271,11 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
     const stillExpired = isProposalClientExpired(prop);
     state.proposalNeedsReconcile = stillExpired;
     state.errors.recovery = null;
-    if (reason === "tts_status_disagreement" && state.authoritativeTts && state.authoritativeTts.status === prop.status) {
-      state.ttsNotice = null;
-    } else if (reason === "expired" && prop.status !== "awaiting_farmer_approval") {
-      state.ttsNotice = null;
-    }
+    if (!stillExpired) state.ttsNotice = null;
     scheduleProposalExpiryWatch(prop);
     return prop;
   } catch (err) {
-    if (pSeq !== proposalReqSeq) return null;
+    if (pSeq !== refreshReqSeq) return null;
     if (
       !state.session ||
       state.session.role !== "farmer" ||
@@ -255,12 +284,21 @@ async function refreshProposalById(proposalId, { reason = "manual", expectedLotI
     ) {
       return null;
     }
+    // Discard an unverified cached plan on a failed workspace read. A known
+    // terminal result (including a successful decision) remains visible and locked.
+    if (reason === "workspace" && !state.reportedTerminalStatus &&
+        state.activeProposal?.status === "awaiting_farmer_approval") {
+      clearActiveProposalState({ keepErrors: true });
+      state.errors.recovery = err.message || d.reconcileFailed;
+      render();
+      return null;
+    }
     // Fail closed (P3-09): keep decision controls disabled until reconciled.
     state.proposalNeedsReconcile = true;
     state.errors.recovery = err.message || d.reconcileFailed;
     return null;
   } finally {
-    if (pSeq === proposalReqSeq) {
+    if (pSeq === refreshReqSeq) {
       state.busy.proposalRefresh = false;
       render();
     }
@@ -285,7 +323,7 @@ function navigate(route, { pushHash = true } = {}) {
   if (pushHash && window.location.hash !== `#${safeRoute}`) {
     window.location.hash = `#${safeRoute}`;
   }
-  state.ttsNotice = null;
+  if (!state.reportedTerminalStatus) state.ttsNotice = null;
   render();
   window.scrollTo({ top: 0, behavior: "auto" });
 }
@@ -302,6 +340,7 @@ function clearRoleScopedMemory() {
 async function loadWorkspaceData({ targetLotId = null } = {}) {
   if (!state.session) return;
   const wsSeq = ++workspaceReqSeq;
+  const contextSeq = proposalContextSeq;
   const wsId = state.session.workspace_id;
   const role = state.session.role;
   try {
@@ -313,6 +352,7 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
     // Ignore superseded workspace refreshes after role/workspace changes.
     if (
       wsSeq !== workspaceReqSeq ||
+      contextSeq !== proposalContextSeq ||
       !state.session ||
       String(state.session.workspace_id) !== String(wsId) ||
       state.session.role !== role
@@ -348,53 +388,16 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
         clearActiveProposalState();
         return;
       }
-      if (
-        state.activeProposal &&
-        !isProposalBoundToContext(state.activeProposal, state.session, boundLotId)
-      ) {
+      if (state.activeProposal && !matchesRequestedProposal(state.activeProposal, boundLotId, ref.proposalId)) {
         clearActiveProposalState();
       }
-      const pSeq = ++proposalReqSeq;
-      try {
-        const prop = await api.getRecovery(ref.proposalId);
-        if (
-          pSeq !== proposalReqSeq ||
-          !state.session ||
-          state.session.role !== "farmer" ||
-          String(state.session.workspace_id) !== String(wsId) ||
-          String(state.selectedLotId) !== String(boundLotId)
-        ) {
-          return;
-        }
-        if (!isProposalBoundToContext(prop, state.session, boundLotId)) {
-          clearActiveProposalState({ keepErrors: true });
-          state.errors.recovery = "Blocked mismatched recovery proposal for selected harvest.";
-          return;
-        }
-        state.activeProposal = prop;
-        state.activeProposalTrace = ref.trace || null;
-        state.proposalNeedsReconcile = isProposalClientExpired(prop);
-        scheduleProposalExpiryWatch(prop);
-      } catch (err) {
-        if (
-          pSeq !== proposalReqSeq ||
-          !state.session ||
-          state.session.role !== "farmer" ||
-          String(state.session.workspace_id) !== String(wsId) ||
-          String(state.selectedLotId) !== String(boundLotId)
-        ) {
-          return;
-        }
-        // Fail closed: never show a stale or cross-lot proposal after refresh failure.
-        clearActiveProposalState({ keepErrors: true });
-        state.errors.recovery = err.message || getDict(state.lang).reconcileFailed;
-      }
+      await refreshProposalById(ref.proposalId, { reason: "workspace", expectedLotId: boundLotId });
     } else {
       // Never retain farmer-private recovery proposals in buyer mode or empty workspaces.
       clearActiveProposalState();
     }
   } catch (err) {
-    if (wsSeq !== workspaceReqSeq) return;
+    if (wsSeq !== workspaceReqSeq || contextSeq !== proposalContextSeq) return;
     if (err instanceof ApiError && err.status === 401) return;
     state.errors.global = err.message || "Could not refresh server data.";
   }
@@ -910,13 +913,11 @@ async function handleCancelOrder(orderId) {
     const res = await api.cancelOrder(orderId);
     state.confirmCancelOrderId = null;
     const cancelledLotId = res.harvest_lot && res.harvest_lot.id ? res.harvest_lot.id : null;
+    const cancelledPlan = matchesRequestedProposal(res.recovery_proposal, cancelledLotId, res.recovery_proposal_id)
+      ? res.recovery_proposal
+      : null;
     if (state.session && res.recovery_proposal_id && cancelledLotId) {
-      saveProposalRef(
-        state.session.workspace_id,
-        cancelledLotId,
-        res.recovery_proposal_id,
-        res.recovery_proposal && res.recovery_proposal.trace ? res.recovery_proposal.trace : null
-      );
+      saveProposalRef(state.session.workspace_id, cancelledLotId, res.recovery_proposal_id, cancelledPlan?.trace || null);
     }
     if (state.session && state.session.role === "buyer") {
       state.notices.buyer = d.cancelTriggersRecovery;
@@ -927,11 +928,11 @@ async function handleCancelOrder(orderId) {
       // P3-01: Explicitly select the cancelled lot before showing its proposal.
       state.selectedLotId = cancelledLotId;
       clearActiveProposalState();
-      if (isProposalBoundToContext(res.recovery_proposal, state.session, cancelledLotId)) {
-        state.activeProposal = res.recovery_proposal;
-        state.activeProposalTrace = res.recovery_proposal.trace || null;
-        state.proposalNeedsReconcile = isProposalClientExpired(res.recovery_proposal);
-        scheduleProposalExpiryWatch(res.recovery_proposal);
+      if (cancelledPlan) {
+        state.activeProposal = cancelledPlan;
+        state.activeProposalTrace = cancelledPlan.trace || null;
+        state.proposalNeedsReconcile = isProposalClientExpired(cancelledPlan);
+        scheduleProposalExpiryWatch(cancelledPlan);
       }
       navigate("home");
       await loadWorkspaceData({ targetLotId: cancelledLotId });
@@ -951,16 +952,16 @@ async function handleCancelOrder(orderId) {
 
 async function handleProposeRecovery(lotId) {
   const wsId = state.session && state.session.workspace_id;
-  if (!state.session || state.session.role !== "farmer" || !wsId || !lotId) return;
+  if (!state.session || state.session.role !== "farmer" || !wsId || !lotId || state.busy.decision) return;
   // P3-01: Clear previous proposal immediately and ignore superseded responses.
   state.selectedLotId = lotId;
   clearActiveProposalState();
-  const pSeq = proposalReqSeq;
+  const pSeq = proposalContextSeq;
   state.busy.recovery = true;
   render();
   try {
     const prop = await api.proposeRecovery(lotId);
-    if (pSeq !== proposalReqSeq) return;
+    if (pSeq !== proposalContextSeq) return;
     if (
       !state.session ||
       state.session.role !== "farmer" ||
@@ -981,13 +982,13 @@ async function handleProposeRecovery(lotId) {
     saveProposalRef(wsId, lotId, prop.id, prop.trace || null);
     scheduleProposalExpiryWatch(prop);
   } catch (err) {
-    if (pSeq !== proposalReqSeq) return;
+    if (pSeq !== proposalContextSeq) return;
     // Never retain stale previous proposal when recomputation fails.
     state.activeProposal = null;
     state.activeProposalTrace = null;
     state.errors.recovery = err.message || "Could not compute recovery plan.";
   } finally {
-    if (pSeq === proposalReqSeq) {
+    if (pSeq === proposalContextSeq) {
       state.busy.recovery = false;
       render();
     }
@@ -1029,45 +1030,34 @@ async function handleApproveOrReject(kind, proposalId) {
 
   const wsId = state.session.workspace_id;
   const lotId = prop.harvest_lot_id;
-  const pSeq = ++proposalReqSeq;
+  const pSeq = ++decisionReqSeq;
+  invalidateProposalAudio();
   state.busy.decision = true;
   state.errors.recovery = null;
   state.ttsNotice = null;
   render();
   try {
-    if (kind === "approve") {
-      const res = await api.approveRecovery(proposalId);
-      if (
-        pSeq !== proposalReqSeq ||
-        !state.session ||
-        String(state.session.workspace_id) !== String(wsId) ||
-        String(state.selectedLotId) !== String(lotId)
-      ) {
-        return;
-      }
-      if (isProposalBoundToContext(res.proposal, state.session, lotId)) {
-        state.activeProposal = res.proposal;
-        scheduleProposalExpiryWatch(res.proposal);
-      }
-    } else {
-      const updated = await api.rejectRecovery(proposalId);
-      if (
-        pSeq !== proposalReqSeq ||
-        !state.session ||
-        String(state.session.workspace_id) !== String(wsId) ||
-        String(state.selectedLotId) !== String(lotId)
-      ) {
-        return;
-      }
-      if (isProposalBoundToContext(updated, state.session, lotId)) {
-        state.activeProposal = updated;
-        scheduleProposalExpiryWatch(updated);
-      }
+    const updated = kind === "approve"
+      ? (await api.approveRecovery(proposalId)).proposal
+      : await api.rejectRecovery(proposalId);
+    if (
+      pSeq !== decisionReqSeq ||
+      state.session?.workspace_id !== wsId ||
+      state.selectedLotId !== lotId
+    ) return;
+    const expectedStatus = kind === "approve" ? "approved_executed" : "rejected_by_farmer";
+    if (!matchesRequestedProposal(updated, lotId, proposalId) || updated.status !== expectedStatus) {
+      // The mutation may have committed. Only a GET for the original ID can resolve it.
+      throw new Error(d.reconcileFailed);
     }
+    state.activeProposal = updated;
+    state.proposalNeedsReconcile = false;
+    state.authoritativeTts = null;
+    scheduleProposalExpiryWatch(updated);
     state.busy.decision = false;
-    await loadWorkspaceData({ targetLotId: lotId });
+    await loadWorkspaceData();
   } catch (err) {
-    if (pSeq !== proposalReqSeq) return;
+    if (pSeq !== decisionReqSeq) return;
     // Never silently retry approve/reject; lock controls and reconcile authoritative state.
     state.busy.decision = false;
     state.proposalNeedsReconcile = true;
@@ -1077,7 +1067,7 @@ async function handleApproveOrReject(kind, proposalId) {
       expectedLotId: lotId,
     });
   } finally {
-    if (pSeq === proposalReqSeq) {
+    if (pSeq === decisionReqSeq) {
       state.busy.decision = false;
       render();
     }
@@ -1097,6 +1087,13 @@ async function handlePlayTts(proposalId, language) {
     render();
     return;
   }
+  if (
+    state.busy.decision ||
+    state.busy.proposalRefresh ||
+    state.busy.tts ||
+    state.proposalNeedsReconcile ||
+    isProposalClientExpired(prop)
+  ) return;
   if (state.audioPlayingId === proposalId) {
     stopActiveAudio();
     state.audioPlayingId = null;
@@ -1109,14 +1106,14 @@ async function handlePlayTts(proposalId, language) {
   const wsId = state.session.workspace_id;
   const lotId = prop.harvest_lot_id;
   const expectedStatus = prop.status;
-  const pSeq = ++proposalReqSeq;
+  const pSeq = ++ttsReqSeq;
   state.busy.tts = true;
   state.ttsNotice = null;
   render();
   try {
     const res = await api.voiceTts({ proposalId, language, container: "mp3" });
     if (
-      pSeq !== proposalReqSeq ||
+      pSeq !== ttsReqSeq ||
       !state.session ||
       state.session.role !== "farmer" ||
       String(state.session.workspace_id) !== String(wsId) ||
@@ -1126,7 +1123,7 @@ async function handlePlayTts(proposalId, language) {
     ) {
       return;
     }
-    if (res.proposal_id && String(res.proposal_id) !== String(proposalId)) {
+    if (res.proposal_id !== proposalId) {
       return;
     }
 
@@ -1144,23 +1141,20 @@ async function handlePlayTts(proposalId, language) {
     // P3-09: On TTS status disagreement, immediately disable decisions & reconcile from server.
     if (res.proposal_status && res.proposal_status !== expectedStatus) {
       state.proposalNeedsReconcile = true;
-      state.ttsNotice = `${d.ttsStatusMismatchNotice} (${res.proposal_status})`;
-      state.busy.tts = false;
-      const refreshed = await refreshProposalById(proposalId, {
+      if (res.proposal_status !== "awaiting_farmer_approval") {
+        state.reportedTerminalStatus = res.proposal_status;
+      }
+      state.ttsNotice = [d.ttsStatusMismatchNotice, res.text || res.spoken_text].filter(Boolean).join(" ");
+      await refreshProposalById(proposalId, {
         reason: "tts_status_disagreement",
         expectedLotId: lotId,
       });
-      if (!refreshed && (res.text || res.spoken_text)) {
-        state.ttsNotice = `${d.reconcileFailed} (${res.proposal_status}): ${res.text || res.spoken_text}`;
-        render();
-      }
       return;
     }
 
     if (isProposalClientExpired(state.activeProposal)) {
       state.proposalNeedsReconcile = true;
       state.ttsNotice = d.proposalExpiredNotice;
-      state.busy.tts = false;
       await refreshProposalById(proposalId, {
         reason: "expired",
         expectedLotId: lotId,
@@ -1170,6 +1164,7 @@ async function handlePlayTts(proposalId, language) {
 
     if (res.audio && res.audio.audio_base64) {
       const audioEl = await playBase64Audio(res.audio);
+      if (pSeq !== ttsReqSeq) return;
       state.audioPlayingId = proposalId;
       audioEl.addEventListener("ended", () => {
         if (state.audioPlayingId === proposalId) {
@@ -1181,10 +1176,10 @@ async function handlePlayTts(proposalId, language) {
       state.ttsNotice = `${d.ttsUnavailableFallback} (${res.fallback_reason || "text_only"})`;
     }
   } catch (err) {
-    if (pSeq !== proposalReqSeq) return;
+    if (pSeq !== ttsReqSeq) return;
     state.ttsNotice = `${d.ttsUnavailableFallback} (${err.message})`;
   } finally {
-    if (pSeq === proposalReqSeq) {
+    if (pSeq === ttsReqSeq) {
       state.busy.tts = false;
       render();
     }

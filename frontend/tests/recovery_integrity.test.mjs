@@ -617,3 +617,189 @@ test("Mandatory #4b (P3-09): Client-expired awaiting proposal disables decision 
   await flush(6);
   assert.equal(approveCalls, 0);
 });
+
+// Correction 01.1: exercise real event handlers, including clicks queued before a re-render.
+async function bootRecoveryProbe(onRequest) {
+  const wsId = "probe-ws";
+  const lotId = "lot-a";
+  const id = "prop-r";
+  const pending = makeProposal({ id, wsId, lotId, allocs: [PENDING_10KG_ALLOC] });
+  const calls = [];
+  const env = installBrowserEnv({
+    hash: "#home",
+    fetchImpl: async (url, init = {}) => {
+      if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "farmer" });
+      if (url === "/api/harvests") return jsonResponse([makeLot(lotId, wsId)]);
+      if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+      const op = url.split("/").pop();
+      calls.push(op);
+      return onRequest(op, pending, calls);
+    },
+  });
+  env.sessionStorage.setItem(
+    "bloomreserve_proposals_v1",
+    JSON.stringify({ [wsId]: { [lotId]: { proposalId: id, lotId, workspaceId: wsId, trace: { marker: "ONLY_R" } } } })
+  );
+  await import(`../src/js/app.js?probe=${crypto.randomUUID()}`);
+  await flush(14);
+  return {
+    calls,
+    html: () => env.appEl.innerHTML,
+    click: (action, pid = id) => env.appEl.dispatchClick({
+      "data-action": action, "data-proposal-id": pid, "data-tts-lang": "bn-IN",
+    }),
+  };
+}
+
+test("P3-01: same-lot wrong ID cannot inherit trace or authorize actions on workspace load, approve or reject", async () => {
+  for (const kind of ["load", "approve", "reject"]) {
+    const ui = await bootRecoveryProbe((op, pending, calls) => {
+      const wrong = { ...pending, id: "wrong-id", explanation_en: "WRONG_PLAN" };
+      if (kind === "load") return jsonResponse(wrong);
+      if (calls.length === 1) return jsonResponse(pending);
+      if (op === kind) {
+        // Even a plausible terminal outcome must have the requested ID.
+        wrong.status = kind === "approve" ? "approved_executed" : "rejected_by_farmer";
+        return jsonResponse(kind === "approve" ? { proposal: wrong } : wrong);
+      }
+      return jsonResponse({ detail: "offline" }, 503);
+    });
+    if (kind !== "load") ui.click(kind + "-recovery");
+    await flush(14);
+    assert.doesNotMatch(ui.html(), /wrong-id|WRONG_PLAN/);
+    if (kind === "load") {
+      ui.click("open-audit");
+      await flush();
+      assert.doesNotMatch(ui.html(), /ONLY_R|WRONG_PLAN|wrong-id/);
+    }
+    const controls = ui.html().match(/data-action="(?:approve-recovery|reject-recovery|play-tts)"[^>]*>/g) || [];
+    assert.ok(controls.every(tag => tag.includes(" disabled")), kind);
+    const before = ui.calls.length;
+    for (const action of ["approve-recovery", "reject-recovery", "play-tts"]) ui.click(action, "wrong-id");
+    await flush();
+    assert.equal(ui.calls.length, before);
+    assert.deepEqual(ui.calls, kind === "load" ? ["prop-r", "prop-r"] : ["prop-r", kind, "prop-r"]);
+  }
+});
+
+test("P3-09: delayed approval survives TTS and audit clicks without losing the committed decision", async () => {
+  const gate = deferred();
+  let committed = false;
+  const ui = await bootRecoveryProbe((op, p) => {
+    if (op === "approve") return gate.promise;
+    if (op === "tts") return jsonResponse({ proposal_id: p.id, proposal_status: p.status, text: "OLD_SPEECH", audio: null });
+    return jsonResponse(committed ? { ...p, status: "approved_executed", confirmed_revenue_inr: "360.00", projected_standing_net_inr: "0.00" } : p);
+  });
+  ui.click("approve-recovery");
+  await flush();
+  const audioDisabled = ui.html().match(/data-action="play-tts"[^>]+>/)?.[0].includes("disabled");
+  ui.click("play-tts");
+  await flush();
+  ui.click("open-audit");
+  await flush();
+  committed = true;
+  gate.resolve(jsonResponse({ proposal: makeProposal({ id: "prop-r", wsId: "probe-ws", lotId: "lot-a", status: "approved_executed", confirmed: "360.00", projected: "0.00" }) }));
+  await flush(24);
+  assert.match(ui.html(), /Approved &amp; Executed/);
+  assert.doesNotMatch(ui.html(), /Awaiting Farmer Approval|OLD_SPEECH/);
+  assert.equal(audioDisabled, true);
+  assert.equal(ui.calls.filter(x => x === "approve").length, 1);
+  assert.ok(!ui.calls.includes("tts"));
+});
+
+test("P3-09: audit GET supersedes delayed speech and releases both audio controls", async () => {
+  const gate = deferred();
+  const ui = await bootRecoveryProbe((op, p, calls) => {
+    if (op === "tts") return gate.promise;
+    return jsonResponse(calls.length === 1 ? p : { ...p, status: "expired", explanation_en: "SERVER_EXPIRED" });
+  });
+  ui.click("play-tts");
+  await flush();
+  ui.click("open-audit");
+  await flush(14);
+  gate.resolve(jsonResponse({ proposal_id: "prop-r", proposal_status: "awaiting_farmer_approval", text: "OLD_SPEECH", audio: null }));
+  await flush(12);
+  assert.match(ui.html(), /SERVER_EXPIRED/);
+  assert.doesNotMatch(ui.html(), /OLD_SPEECH/);
+  const buttons = ui.html().match(/data-action="play-tts"[^>]+>/g);
+  assert.equal(buttons.length, 2);
+  assert.ok(buttons.every(b => !b.includes("disabled")));
+});
+
+test("P3-09: terminal TTS plus failed GET suppresses pending badge, active earnings and old trace in both views", async () => {
+  const ui = await bootRecoveryProbe((op, p, calls) => {
+    if (calls.length === 1) return jsonResponse(p);
+    if (op === "tts") return jsonResponse({
+      proposal_id: p.id, proposal_status: "expired", language: "bn-IN", text: "SERVER_EXPIRED", audio: null,
+    });
+    if (calls.length === 4) return jsonResponse(p); // stale audit read after failed refresh
+    return jsonResponse({ detail: "offline" }, 503);
+  });
+  ui.click("play-tts");
+  await flush(16);
+  for (const view of ["home", "audit"]) {
+    if (view === "audit") {
+      ui.click("open-audit");
+      await flush(14);
+    }
+    assert.match(ui.html(), />\s*Expired\s*</);
+    assert.match(ui.html(), /SERVER_EXPIRED/);
+    assert.match(ui.html(), /Could not refresh/);
+    assert.ok(ui.html().match(/data-action="play-tts"[^>]*>/g).every(b => b.includes("disabled")));
+    assert.doesNotMatch(ui.html(), /Awaiting Farmer Approval|Projected Standing Net|Confirmed Platform Net|₹360[.]00|ONLY_R|Pending plan explanation/);
+  }
+});
+
+test("P3-09: ambiguous decisions reconcile by ID with a single mutation", async () => {
+  for (const op of ["approve", "reject"]) {
+    const status = op === "approve" ? "approved_executed" : "rejected_by_farmer";
+    const ui = await bootRecoveryProbe((action, p, calls) => {
+      if (action === op) throw new TypeError("response lost");
+      return jsonResponse(calls.length === 1 ? p : { ...p, status, explanation_en: "COMMITTED_OUTCOME" });
+    });
+    ui.click(op + "-recovery");
+    await flush(18);
+    assert.deepEqual(ui.calls, ["prop-r", op, "prop-r"]);
+    assert.match(ui.html(), /COMMITTED_OUTCOME/);
+    assert.doesNotMatch(ui.html(), /data-action="approve-recovery"/);
+  }
+});
+
+test("P3-09: a late pending workspace snapshot cannot reverse a committed approval", async () => {
+  const ui = await bootRecoveryProbe((op, p) => {
+    if (op === "approve") return jsonResponse({ proposal: {
+      ...p, status: "approved_executed", confirmed_revenue_inr: "360.00",
+      projected_standing_net_inr: "0.00", explanation_en: "DECISION_COMMITTED",
+    } });
+    return jsonResponse(p);
+  });
+  ui.click("approve-recovery");
+  await flush(24);
+  assert.match(ui.html(), /DECISION_COMMITTED/);
+  assert.doesNotMatch(ui.html(), /Awaiting Farmer Approval|data-action="approve-recovery"/);
+  assert.equal(ui.calls.filter(op => op === "approve").length, 1);
+});
+
+test("P3-09: newer audit GET wins even if the old GET fails last", async () => {
+  const slow = deferred();
+  const fast = deferred();
+  const ui = await bootRecoveryProbe((op, p, calls) => {
+    if (calls.length === 1) return jsonResponse(p);
+    return calls.length === 2 ? slow.promise : fast.promise;
+  });
+  ui.click("open-audit");
+  await flush();
+  ui.click("play-tts");
+  ui.click("refresh-proposal");
+  await flush();
+  assert.deepEqual(ui.calls, ["prop-r", "prop-r", "prop-r"]);
+  fast.resolve(jsonResponse(makeProposal({
+    id: "prop-r", wsId: "probe-ws", lotId: "lot-a", status: "expired", explanationEn: "LATEST_SNAPSHOT",
+  })));
+  await flush(12);
+  slow.resolve(jsonResponse({ detail: "OLD_ERROR" }, 503));
+  await flush(12);
+  assert.match(ui.html(), /LATEST_SNAPSHOT/);
+  assert.doesNotMatch(ui.html(), /OLD_ERROR|Awaiting Farmer Approval/);
+  assert.doesNotMatch(ui.html(), /data-action="play-tts"[^>]+ disabled/);
+});

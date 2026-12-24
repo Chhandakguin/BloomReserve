@@ -13,6 +13,7 @@ import {
 import { getDict, tFlower, tProposalStatus, tRisk } from "../i18n.js";
 import { icons } from "../icons.js";
 import {
+  pendingRecoveryStatus,
   isHistoricalProposalStatus,
   isProposalActionable,
   isProposalBoundToContext,
@@ -26,6 +27,7 @@ function renderRecoveryPanel(state, lot, d) {
   const prop = isProposalBoundToContext(state.activeProposal, state.session, lot.id)
     ? state.activeProposal
     : null;
+  const reported = pendingRecoveryStatus(state, prop);
   const busyRec = Boolean(state.busy.recovery);
   const busyRefresh = Boolean(state.busy.proposalRefresh);
   const errRec = state.errors.recovery;
@@ -35,8 +37,8 @@ function renderRecoveryPanel(state, lot, d) {
       <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-on-surface">${esc(d.recoveryTitle)}</h2>
       ${
         prop
-          ? `<span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(prop.status)}">
-               ${esc(tProposalStatus(state.lang, prop.status))}
+          ? `<span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(reported || prop.status)}">
+               ${esc(tProposalStatus(state.lang, reported || prop.status))}
              </span>`
           : ""
       }
@@ -66,7 +68,7 @@ function renderRecoveryPanel(state, lot, d) {
                <span>${esc(d.runRecovery)}</span>
              </button>
            </div>`
-        : renderProposalBody(state, prop, lot, d)
+        : renderProposalBody(state, prop, lot, d, reported)
     }
 
     <div class="flex flex-wrap gap-2">
@@ -95,13 +97,13 @@ function renderRecoveryPanel(state, lot, d) {
   </section>`;
 }
 
-function renderProposalBody(state, prop, lot, d) {
-  const isHistorical = isHistoricalProposalStatus(prop.status);
+function renderProposalBody(state, prop, lot, d, reported) {
+  const isHistorical = Boolean(reported) || isHistoricalProposalStatus(prop.status);
   const clientExpired = isProposalClientExpired(prop);
   const needsReconcile = Boolean(
     state.proposalNeedsReconcile || state.busy.proposalRefresh || clientExpired
   );
-  const explanationText = selectAuthoritativeExplanation(
+  const explanationText = reported ? null : selectAuthoritativeExplanation(
     prop,
     state.lang,
     state.authoritativeTts,
@@ -160,7 +162,7 @@ function renderProposalBody(state, prop, lot, d) {
     ${isHistorical ? "" : `<span class="font-label text-label-sm text-on-surface-variant">${esc(d.notPrepaid)}</span>`}
 
     <div class="flex flex-wrap gap-2 pt-1">
-      <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="${state.lang === "hi" ? "hi-IN" : "bn-IN"}" ${state.busy.tts ? "disabled" : ""}
+      <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="${state.lang === "hi" ? "hi-IN" : "bn-IN"}" ${state.busy.tts || state.busy.decision || needsReconcile ? "disabled" : ""}
         class="min-h-[48px] px-3.5 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
         ${state.busy.tts ? icons.spinner("w-4 h-4 animate-spin") : isPlaying ? icons.stop("w-4 h-4") : icons.speaker("w-4 h-4")}
         <span>${esc(isPlaying ? d.stopAudio : state.lang === "hi" ? d.listenHi : d.listenBn)}</span>

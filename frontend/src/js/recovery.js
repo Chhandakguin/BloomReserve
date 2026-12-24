@@ -133,3 +133,9 @@ export function selectAuthoritativeExplanation(
   if (lang === "en") return proposal.explanation_en || null;
   return proposal.explanation_bn || proposal.explanation_en || null;
 }
+
+// A terminal TTS result is evidence of status, not a replacement financial snapshot.
+export function pendingRecoveryStatus(state, prop) {
+  if (state.proposalNeedsReconcile && state.reportedTerminalStatus) return state.reportedTerminalStatus;
+  return isProposalClientExpired(prop) ? "expired" : null;
+}
