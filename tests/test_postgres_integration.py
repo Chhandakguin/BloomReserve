@@ -20,11 +20,15 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import io
+import json
 import os
+import re
 import threading
 import uuid
 
 from fastapi.testclient import TestClient
+from PIL import Image
 from pydantic import SecretStr
 import pytest
 from sqlalchemy import Engine, inspect, select, text
@@ -50,6 +54,7 @@ from app.db.models import (
 )
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.main import create_app
+from app.risk import WeatherFetchResult, WeatherObservation
 from app.services.transactions import (
     ConflictOperationError,
     ValidationOperationError,
@@ -62,7 +67,13 @@ from app.services.transactions import (
     update_buyer_record,
 )
 
-ISOLATED_PG_SCHEMA = "br_phase1_5_test"
+ISOLATED_PG_SCHEMA = (
+    os.environ.get("POSTGRES_TEST_SCHEMA", "").strip()
+    or f"br_phase2_pg_{uuid.uuid4().hex[:10]}"
+)
+assert re.fullmatch(r"br_[a-z0-9_]{4,50}", ISOLATED_PG_SCHEMA), (
+    f"Refusing to run against non-isolated schema: {ISOLATED_PG_SCHEMA!r}"
+)
 EXPECTED_TABLES = {
     "workspaces",
     "harvest_lots",
@@ -183,7 +194,23 @@ def pg_engine() -> Generator[Engine, None, None]:
             )
         assert public_before == public_end, "public schema must remain untouched"
     finally:
-        engine.dispose()
+        # Clean up ONLY the newly created isolated test schema, never public or unrelated schemas.
+        try:
+            with engine.connect() as cleanup_conn:
+                cleanup_conn.execute(
+                    text(f'DROP SCHEMA IF EXISTS "{ISOLATED_PG_SCHEMA}" CASCADE')
+                )
+                cleanup_conn.commit()
+                remaining = cleanup_conn.execute(
+                    text(
+                        "SELECT schema_name FROM information_schema.schemata "
+                        "WHERE schema_name = :schema"
+                    ),
+                    {"schema": ISOLATED_PG_SCHEMA},
+                ).scalar_one_or_none()
+                assert remaining is None, f"Failed to drop isolated schema {ISOLATED_PG_SCHEMA}"
+        finally:
+            engine.dispose()
 
 
 @pytest.fixture(scope="module")
@@ -1162,3 +1189,249 @@ def test_pg_replay_mismatch_null_patch_and_post_lock_expiry(
         reasons = fo.result()
 
     assert "buyer_demand_expired" in reasons
+
+
+def test_pg_phase2_inspection_concurrency_stale_proposal_and_explanations(
+    pg_engine: Engine,
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    """Verify Phase 2 BR02/BR03 inspection persistence, lock-free concurrency, stale rejection & BR12 explanations on PostgreSQL."""
+    img = Image.new("RGB", (128, 128), color=(255, 190, 20))
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="JPEG", quality=85)
+    jpeg_bytes = img_buf.getvalue()
+
+    block_weather = threading.Event()
+    weather_entered = threading.Event()
+    should_block = [False]
+
+    class MockVision:
+        def inspect_image_json(self, *args: object, **kwargs: object) -> tuple[str, float]:
+            return (
+                json.dumps(
+                    {
+                        "is_flower_harvest": True,
+                        "image_clarity": "sufficient",
+                        "detected_flower_type": "marigold",
+                        "observed_condition": "fresh",
+                        "visible_cues": ["bright_petals"],
+                    }
+                ),
+                12.0,
+            )
+
+    class MockWeather:
+        def fetch_current(
+            self,
+            *,
+            lat: float,
+            lng: float,
+            timeout_seconds: float,
+            max_stale_minutes: int,
+        ) -> WeatherFetchResult:
+            if should_block[0]:
+                weather_entered.set()
+                block_weather.wait(timeout=10.0)
+            now = utcnow()
+            return WeatherFetchResult(
+                status="ok",
+                coordinate_source="district_lookup",
+                latitude=lat,
+                longitude=lng,
+                observation=WeatherObservation(
+                    temperature_c=21.0,
+                    humidity_pct=62.0,
+                    precipitation_mm=0.0,
+                    observed_at=now,
+                    fetched_at=now,
+                    latitude=lat,
+                    longitude=lng,
+                    timezone_label="UTC",
+                ),
+            )
+
+    settings = Settings(
+        app_env="test",
+        database_url=str(pg_engine.url),
+        db_schema=ISOLATED_PG_SCHEMA,
+        session_secret_key=SecretStr("pg-phase2-test-secret-key-32chars!!"),
+    )
+    app = create_app(
+        engine=pg_engine,
+        settings=settings,
+        vision_client=MockVision(),
+        weather_client=MockWeather(),
+        tts_client=None,
+    )
+
+    with TestClient(app) as client:
+        farmer_sess = client.post("/api/sessions/demo", json={"role": "farmer"}).json()
+        fh = {"Authorization": f"Bearer {farmer_sess['access_token']}"}
+        client.cookies.clear()
+        buyer_sess = client.post(
+            "/api/sessions/demo/switch-role", headers=fh, json={"role": "buyer"}
+        ).json()
+        bh = {"Authorization": f"Bearer {buyer_sess['access_token']}"}
+        client.cookies.clear()
+
+        # 1. Create lot with Hindi district ("जलपाईगुड़ी जिला") & run Phase 2 BR02+BR03 inspection
+        lot = client.post(
+            "/api/harvests",
+            headers=fh,
+            json={
+                "client_request_id": str(uuid.uuid4()),
+                "flower_type": "marigold",
+                "total_kg": "50.000",
+                "storage_condition": "shaded",
+                "district": "जलपाईगुड़ी जिला",
+                "min_acceptable_price_per_kg": "30.00",
+                "fallback_net_per_kg": "15.00",
+            },
+        ).json()
+        lot_id = lot["id"]
+
+        r_insp = client.post(
+            f"/api/harvests/{lot_id}/inspect",
+            headers=fh,
+            files={"image": ("marigold.jpg", jpeg_bytes, "image/jpeg")},
+        )
+        assert r_insp.status_code == 200
+        insp = r_insp.json()
+        assert insp["observed_condition"] == "fresh"
+        assert insp["freshness_risk"] == "lower_risk"
+        assert insp["weather_temp_c"] == 21.0
+        assert insp["risk_assumptions"]["research_reference"]["doi"] == "10.56093/ijas.v94i2.142634"
+        assert insp["harvest_lot"]["version"] == 2
+
+        # Buyer view omits private pricing, vision, weather, and risk fields on PostgreSQL
+        buyer_lot = client.get(f"/api/harvests/{lot_id}", headers=bh).json()
+        assert "min_acceptable_price_per_kg" not in buyer_lot
+        assert "freshness_risk" not in buyer_lot
+        assert "weather_temp_c" not in buyer_lot
+
+        # 2. Concurrent inspection vs buyer order on live PostgreSQL:
+        #    External I/O runs outside DB locks so buyer order commits (version 2 -> 3),
+        #    and inspection detects version drift and aborts cleanly with 409!
+        buyer_order_partner = client.post(
+            "/api/buyers",
+            headers=bh,
+            json={
+                "name": "PG Concurrent Order Buyer",
+                "buyer_type": "standing_platform",
+                "flower_type": "marigold",
+                "price_per_kg": "50.00",
+                "variable_cost_per_kg": "2.00",
+                "fixed_trip_cost": "20.00",
+                "max_capacity_kg": "35.000",
+                "remaining_capacity_kg": "35.000",
+                "deadline_at": _future_dt(6).isoformat(),
+                "expires_at": _future_dt(4).isoformat(),
+                "auto_match_authorized": True,
+            },
+        ).json()
+        client.post(
+            "/api/buyers",
+            headers=fh,
+            json={
+                "name": "PG External Trader",
+                "buyer_type": "external_farmer_contact",
+                "flower_type": "marigold",
+                "price_per_kg": "45.00",
+                "variable_cost_per_kg": "1.00",
+                "fixed_trip_cost": "10.00",
+                "max_capacity_kg": "15.000",
+                "remaining_capacity_kg": "15.000",
+                "deadline_at": _future_dt(6).isoformat(),
+                "expires_at": _future_dt(4).isoformat(),
+                "auto_match_authorized": False,
+            },
+        )
+
+        should_block[0] = True
+
+        def _slow_inspect() -> int:
+            # Avoid `with TestClient(app)` which would re-run lifespan `init_db` DDL over WAN.
+            c_insp = TestClient(app)
+            res = c_insp.post(
+                f"/api/harvests/{lot_id}/inspect",
+                headers=fh,
+                files={"image": ("marigold.jpg", jpeg_bytes, "image/jpeg")},
+            )
+            return res.status_code
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_slow_inspect)
+            assert weather_entered.wait(timeout=20.0)
+            r_ord = client.post(
+                "/api/orders",
+                headers=bh,
+                json={
+                    "harvest_lot_id": lot_id,
+                    "buyer_id": buyer_order_partner["id"],
+                    "quantity_kg": "10.000",
+                },
+            )
+            assert r_ord.status_code == 201
+            block_weather.set()
+            assert fut.result(timeout=20.0) == 409
+
+        should_block[0] = False
+
+        # 3. Remaining 40 kg (25 kg standing cap + 15 kg external cap):
+        #    Verify stored EN/BN/HI financial explanations across pending -> rejected -> stale -> approved!
+        p1 = client.post(f"/api/recovery/{lot_id}/propose", headers=fh).json()
+        assert p1["status"] == "awaiting_farmer_approval"
+        assert p1["confirmed_revenue_inr"] == "0.00"
+        assert p1["projected_standing_net_inr"] == "1180.00"
+        assert p1["unconfirmed_external_offer_net_inr"] == "650.00"
+        assert "1180.00" in p1["explanation_bn"] and "650.00" in p1["explanation_hi"]
+
+        # Reject p1 -> stored DB explanations updated atomically
+        rej = client.post(f"/api/recovery/{p1['id']}/reject", headers=fh).json()
+        assert rej["status"] == "rejected_by_farmer"
+        assert rej["projected_standing_net_inr"] == "0.00"
+        assert "বাতিল করেছেন" in rej["explanation_bn"]
+
+        # Propose p2 -> fresh inspection increments lot.version -> approve p2 fails 409 stale_rejected
+        p2 = client.post(f"/api/recovery/{lot_id}/propose", headers=fh).json()
+        assert (
+            client.post(
+                f"/api/harvests/{lot_id}/inspect",
+                headers=fh,
+                files={"image": ("marigold.jpg", jpeg_bytes, "image/jpeg")},
+            ).status_code
+            == 200
+        )
+        r_stale = client.post(f"/api/recovery/{p2['id']}/approve", headers=fh)
+        assert r_stale.status_code == 409
+        assert r_stale.json()["detail"]["proposal_status"] == "stale_rejected"
+        assert "lot_version_mismatch" in r_stale.json()["detail"]["reasons"]
+
+        with pg_session_factory() as db:
+            db_p2 = db.get(RecoveryProposal, uuid.UUID(p2["id"]))
+            assert db_p2 is not None
+            assert db_p2.status == RecoveryProposalStatus.STALE_REJECTED.value
+            assert "stale" in (db_p2.explanation_en or "").lower()
+            assert "পুরোনো" in (db_p2.explanation_bn or "")
+
+        # Propose p3 -> approve p3 -> confirmed standing 1180.00, external 650.00, TTS text fallback consistent
+        p3 = client.post(f"/api/recovery/{lot_id}/propose", headers=fh).json()
+        app_res = client.post(f"/api/recovery/{p3['id']}/approve", headers=fh).json()
+        assert app_res["proposal"]["status"] == "approved_executed"
+        assert app_res["confirmed_revenue_inr"] == "1180.00"
+        assert app_res["pending_external_offer_net_inr"] == "650.00"
+        assert "1180.00" in app_res["proposal"]["explanation_bn"]
+        assert "650.00" in app_res["proposal"]["explanation_hi"]
+
+        tts = client.post(
+            "/api/voice/tts", headers=fh, json={"proposal_id": p3["id"], "language": "bn-IN"}
+        ).json()
+        assert tts["proposal_status"] == "approved_executed"
+        assert tts["fallback_to_text"] is True
+        assert "1180 টাকা নিশ্চিত হয়েছে" in tts["spoken_text"]
+        assert "650 টাকা অপেক্ষমাণ" in tts["spoken_text"]
+
+        with pg_session_factory() as db:
+            db_lot = db.get(HarvestLot, uuid.UUID(lot_id))
+            assert db_lot is not None
+            _assert_lot_conserved_orm(db_lot)
