@@ -249,7 +249,8 @@ test("Phase B (Invariant 4): Failed sessionStorage writes fail closed before rec
   env.appEl.dispatchClick({ "data-action": "propose-recovery", "data-lot-id": "lot-a" });
   await flush(14);
   assert.equal(proposeCalls, 1);
-  assert.match(env.appEl.innerHTML, /NEW_NO_FEASIBLE_PLAN/);
+  assert.match(env.appEl.innerHTML, /data-proposal-id="prop-new"/);
+  assert.match(env.appEl.innerHTML, /No profitable backup buyer found/);
   assert.doesNotMatch(env.appEl.innerHTML, /OLD_ACTIONABLE_PLAN|prop-old/);
 
   // Navigate A -> B -> A: in-memory authoritative store MUST return prop-new, NEVER prop-old!
@@ -257,7 +258,8 @@ test("Phase B (Invariant 4): Failed sessionStorage writes fail closed before rec
   await flush(12);
   env.appEl.dispatchChange({ "data-action": "select-lot" }, "lot-a");
   await flush(14);
-  assert.match(env.appEl.innerHTML, /NEW_NO_FEASIBLE_PLAN/);
+  assert.match(env.appEl.innerHTML, /data-proposal-id="prop-new"/);
+  assert.match(env.appEl.innerHTML, /No profitable backup buyer found/);
   assert.doesNotMatch(env.appEl.innerHTML, /OLD_ACTIONABLE_PLAN|prop-old|data-action="approve-recovery"/);
 });
 

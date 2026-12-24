@@ -333,6 +333,38 @@ test("UX-07: Primary EN/BN/HI dictionaries avoid farmer-facing technical jargon"
     }
     assert.ok(!forbidden.test(String(d.proposalStatus.no_feasible_recovery)), `${lang}.no_feasible_recovery avoids jargon`);
   }
+
+  // Empty buyer_evaluations must NOT fall through to raw backend jargon on Farmer Home.
+  const rawJargon = "No feasible recovery plan beats the Rs 2000.00 fallback baseline. Why infeasible: no eligible matching buyers available.";
+  const homeHtml = renderHome({
+    lang: "en",
+    session: { workspace_id: "ws-j", role: "farmer" },
+    harvests: [{ id: "lot-j", workspace_id: "ws-j", flower_type: "marigold", total_kg: "100.000", available_kg: "100.000", confirmed_sold_kg: "0.000", pending_external_offer_kg: "0.000", version: 2 }],
+    orders: [],
+    selectedLotId: "lot-j",
+    activeProposal: {
+      id: "prop-j",
+      workspace_id: "ws-j",
+      harvest_lot_id: "lot-j",
+      status: "no_feasible_recovery",
+      confirmed_revenue_inr: "0.00",
+      projected_standing_net_inr: "0.00",
+      unconfirmed_external_offer_net_inr: "0.00",
+      fallback_remaining_kg: "100.000",
+      fallback_net_inr: "2000.00",
+      total_net_inr: "2000.00",
+      allocations_json: [],
+      explanation_en: rawJargon,
+      trace: { buyer_evaluations: [] },
+      expires_at: "2026-12-26T00:00:00Z",
+    },
+    lotThumbnails: {},
+    busy: {},
+    errors: {},
+  });
+  assert.ok(!homeHtml.includes("fallback baseline"), "Home hides raw backend fallback baseline jargon");
+  assert.ok(!homeHtml.includes("Why infeasible"), "Home hides raw backend Why infeasible jargon");
+  assert.ok(homeHtml.includes("No profitable backup buyer is available right now above your backup price."), "Home renders clean localized summary when buyer_evaluations is empty");
 });
 
 test("UX-05 & UX-08: Buyer farmer-only action opens confirmation dialog without silent switch, and Buyer cancel auto-hydrates recovery proposal on Farmer return", async () => {

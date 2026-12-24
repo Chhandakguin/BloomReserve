@@ -105,14 +105,14 @@ function renderProposalBody(state, prop, lot, d, policy) {
   const trace = state.activeProposalTrace || prop.trace || null;
   const explanationText = policy.suppressDetails
     ? null
-    : (prop.status === "no_feasible_recovery" ? buildSimpleInfeasibleSummary(prop, trace, d) : null) ||
-      selectAuthoritativeExplanation(
-        prop,
-        state.lang,
-        state.authoritativeTts,
-        { allowStatusOverride: policy.needsReconcile }
-      ) ||
-      (prop.status === "no_feasible_recovery" ? d.infeasibleGenericSummary : null);
+    : prop.status === "no_feasible_recovery"
+      ? buildSimpleInfeasibleSummary(prop, trace, d) || d.infeasibleGenericSummary
+      : selectAuthoritativeExplanation(
+          prop,
+          state.lang,
+          state.authoritativeTts,
+          { allowStatusOverride: policy.needsReconcile }
+        );
   const showDecisionControls = prop.status === "awaiting_farmer_approval";
   const isPlaying = state.audioPlayingId === prop.id;
   const reconcileBannerText = policy.decisionUnresolved
@@ -282,29 +282,29 @@ export function renderHome(state) {
 
     <section class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" aria-label="${esc(d.activeHomeTitle)}">
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricTotalHarvest)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricTotalHarvest)}</span>
         <span class="font-display text-title-lg text-on-surface tabular-nums">${esc(fmtKg(lot.total_kg))}</span>
       </div>
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricBuyerReserved)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricBuyerReserved)}</span>
         <span class="font-display text-title-lg text-risk-low tabular-nums">${esc(fmtKg(buyerReservedKg))}</span>
       </div>
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricUnsold)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricUnsold)}</span>
         <span class="font-display text-title-lg text-primary tabular-nums">${esc(fmtKg(lot.available_kg))}</span>
       </div>
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricConfirmedOrderValue)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricConfirmedOrderValue)}</span>
         <span class="font-display text-title-lg text-risk-low tabular-nums">${esc(fmtInr(grossOrderValueInr))}</span>
         <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricConfirmedOrderNote)}</span>
       </div>
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricProjectedRecovery)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricProjectedRecovery)}</span>
         <span class="font-display text-title-lg text-primary tabular-nums">${esc(projectedRecoveryText)}</span>
         <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricProjectedRecoveryNote)}</span>
       </div>
       <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
-        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricPendingExternal)}</span>
+        <span class="font-label text-label-sm text-on-surface-variant min-h-[2.25rem]">${esc(d.metricPendingExternal)}</span>
         <span class="font-display text-title-lg text-on-surface tabular-nums">${esc(pendingExternalText)}</span>
         <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricPendingExternalNote)}</span>
       </div>
