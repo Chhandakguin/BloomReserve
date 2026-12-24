@@ -43,7 +43,9 @@ _MAX_UTC_OFFSET_SECONDS: int = 14 * 3600
 _MAX_TIMESTAMP_STR_LEN: int = 64
 _MAX_TIMEZONE_LABEL_LEN: int = 64
 _ISO_DATETIME_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2}(?::\d{2})?)?$"
+    r"\A\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
+    r"(?:[Zz]|(?P<tz_sign>[+-])(?P<tz_hh>\d{2}):(?P<tz_mm>\d{2})(?::(?P<tz_ss>\d{2}))?)?\Z",
+    re.ASCII,
 )
 
 # Deterministic center coordinates for major West Bengal / Bharat floriculture hubs.
@@ -219,8 +221,29 @@ def _parse_observed_timestamp(
     cleaned = raw_time.strip()
     if not cleaned or len(cleaned) > _MAX_TIMESTAMP_STR_LEN:
         raise ValueError("Open-Meteo current.time must be a bounded non-empty ISO timestamp")
-    if not _ISO_DATETIME_RE.fullmatch(cleaned):
+    match = _ISO_DATETIME_RE.fullmatch(cleaned)
+    if match is None:
         raise ValueError("Open-Meteo current.time must be an ISO-8601 date-time string")
+    tz_sign = match.group("tz_sign")
+    if tz_sign is not None:
+        tz_hh = int(match.group("tz_hh"))
+        tz_mm = int(match.group("tz_mm"))
+        tz_ss_raw = match.group("tz_ss")
+        tz_ss = int(tz_ss_raw) if tz_ss_raw is not None else 0
+        if tz_mm > 59 or tz_ss > 59:
+            raise ValueError(
+                "Open-Meteo current.time timezone offset minutes and seconds must be within 00-59"
+            )
+        signed_offset_s = (1 if tz_sign == "+" else -1) * (
+            tz_hh * 3600 + tz_mm * 60 + tz_ss
+        )
+        if (
+            signed_offset_s < _MIN_UTC_OFFSET_SECONDS
+            or signed_offset_s > _MAX_UTC_OFFSET_SECONDS
+        ):
+            raise ValueError(
+                "Open-Meteo current.time timezone offset is out of valid UTC bounds"
+            )
     if cleaned.endswith(("Z", "z")):
         cleaned = cleaned[:-1] + "+00:00"
     try:

@@ -152,6 +152,65 @@ _STRUCTURED_ADVERSARIAL_PAYLOAD = st.fixed_dictionaries(
 )
 
 
+def _make_valid_payload(time_str: str, *, tz_label: str = "UTC") -> dict[str, Any]:
+    return {
+        "latitude": _REQ_LAT,
+        "longitude": _REQ_LNG,
+        "timezone_abbreviation": tz_label,
+        "current": {
+            "time": time_str,
+            "temperature_2m": 21.0,
+            "relative_humidity_2m": 65.0,
+            "precipitation": 0.0,
+        },
+    }
+
+
+def _assert_malformed_and_uncertain(result: WeatherFetchResult) -> None:
+    """Unconditionally assert malformed rejection and uncertain null-metric risk."""
+    assert result.status == "malformed_response"
+    assert result.observation is None
+    assessment = assess_freshness_risk(
+        flower_type=FlowerType.MARIGOLD,
+        storage_condition=StorageCondition.REFRIGERATED,
+        vision=_FRESH_VISION,
+        weather_result=result,
+    )
+    assert assessment.freshness_risk == FreshnessRisk.UNCERTAIN
+    assert assessment.abstained is True
+    assert assessment.weather_temp_c is None
+    assert assessment.weather_humidity_pct is None
+    assert assessment.weather_rain_mm is None
+
+
+def _assert_valid_and_lower_risk(
+    result: WeatherFetchResult,
+    *,
+    expected_observed_utc: datetime,
+    expected_temp_c: float = 21.0,
+    expected_humidity_pct: float = 65.0,
+    expected_rain_mm: float = 0.0,
+) -> None:
+    """Unconditionally assert valid weather parsing and non-abstained lower risk."""
+    assert result.status == "ok"
+    assert result.observation is not None
+    assert result.observation.observed_at == expected_observed_utc
+    assert result.observation.temperature_c == expected_temp_c
+    assert result.observation.humidity_pct == expected_humidity_pct
+    assert result.observation.precipitation_mm == expected_rain_mm
+    assessment = assess_freshness_risk(
+        flower_type=FlowerType.MARIGOLD,
+        storage_condition=StorageCondition.REFRIGERATED,
+        vision=_FRESH_VISION,
+        weather_result=result,
+    )
+    assert assessment.freshness_risk == FreshnessRisk.LOWER_RISK
+    assert assessment.abstained is False
+    assert assessment.weather_temp_c == expected_temp_c
+    assert assessment.weather_humidity_pct == expected_humidity_pct
+    assert assessment.weather_rain_mm == expected_rain_mm
+
+
 def _assert_weather_invariants(result: WeatherFetchResult) -> None:
     assert isinstance(result, WeatherFetchResult)
     assert result.status in {
@@ -266,6 +325,93 @@ def test_property_valid_open_meteo_payloads_succeed_within_tolerance(
     assert result.observation.humidity_pct == round(humidity_pct, 2)
     assert result.observation.precipitation_mm == round(precip_mm, 2)
     _assert_weather_invariants(result)
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    invalid_kind=st.sampled_from(
+        ["bad_mm_no_ss", "bad_mm_valid_ss", "valid_mm_bad_ss", "bad_mm_bad_ss"]
+    ),
+    sign=st.sampled_from(["+", "-"]),
+    tz_hh=st.integers(min_value=0, max_value=14),
+    valid_mm=st.integers(min_value=0, max_value=59),
+    invalid_mm=st.integers(min_value=60, max_value=99),
+    valid_ss=st.integers(min_value=0, max_value=59),
+    invalid_ss=st.integers(min_value=60, max_value=99),
+)
+def test_property_invalid_tz_offset_components_always_rejected(
+    invalid_kind: str,
+    sign: str,
+    tz_hh: int,
+    valid_mm: int,
+    invalid_mm: int,
+    valid_ss: int,
+    invalid_ss: int,
+) -> None:
+    if invalid_kind == "bad_mm_no_ss":
+        offset_str = f"{sign}{tz_hh:02d}:{invalid_mm:02d}"
+        effective_mm, effective_ss = invalid_mm, 0
+    elif invalid_kind == "bad_mm_valid_ss":
+        offset_str = f"{sign}{tz_hh:02d}:{invalid_mm:02d}:{valid_ss:02d}"
+        effective_mm, effective_ss = invalid_mm, valid_ss
+    elif invalid_kind == "valid_mm_bad_ss":
+        offset_str = f"{sign}{tz_hh:02d}:{valid_mm:02d}:{invalid_ss:02d}"
+        effective_mm, effective_ss = valid_mm, invalid_ss
+    else:
+        offset_str = f"{sign}{tz_hh:02d}:{invalid_mm:02d}:{invalid_ss:02d}"
+        effective_mm, effective_ss = invalid_mm, invalid_ss
+
+    # Place local wall-clock time so that if `fromisoformat` silently carried minutes/seconds
+    # into UTC, the resulting observation would look fresh (15 min old) and falsely succeed.
+    delta_s = (1 if sign == "+" else -1) * (
+        tz_hh * 3600 + effective_mm * 60 + effective_ss
+    )
+    local_dt = _FETCHED_AT - timedelta(minutes=15) + timedelta(seconds=delta_s)
+    time_str = f"{local_dt.strftime('%Y-%m-%dT%H:%M:%S')}{offset_str}"
+
+    result = parse_open_meteo_payload(
+        _make_valid_payload(time_str),
+        requested_lat=_REQ_LAT,
+        requested_lng=_REQ_LNG,
+        fetched_at=_FETCHED_AT,
+        max_stale_minutes=180,
+    )
+    _assert_malformed_and_uncertain(result)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    signed_offset_s=st.integers(min_value=-12 * 3600, max_value=14 * 3600),
+    omit_seconds_when_zero=st.booleans(),
+    age_minutes=st.integers(min_value=0, max_value=120),
+)
+def test_property_valid_tz_offset_components_accepted(
+    signed_offset_s: int,
+    omit_seconds_when_zero: bool,
+    age_minutes: int,
+) -> None:
+    sign = "-" if signed_offset_s < 0 else "+"
+    abs_offset = abs(signed_offset_s)
+    tz_hh, rem = divmod(abs_offset, 3600)
+    tz_mm, tz_ss = divmod(rem, 60)
+
+    observed_utc = _FETCHED_AT - timedelta(minutes=age_minutes)
+    local_dt = observed_utc.astimezone(timezone(timedelta(seconds=signed_offset_s)))
+    offset_str = (
+        f"{sign}{tz_hh:02d}:{tz_mm:02d}"
+        if (tz_ss == 0 and omit_seconds_when_zero)
+        else f"{sign}{tz_hh:02d}:{tz_mm:02d}:{tz_ss:02d}"
+    )
+    time_str = f"{local_dt.strftime('%Y-%m-%dT%H:%M:%S')}{offset_str}"
+
+    result = parse_open_meteo_payload(
+        _make_valid_payload(time_str),
+        requested_lat=_REQ_LAT,
+        requested_lng=_REQ_LNG,
+        fetched_at=_FETCHED_AT,
+        max_stale_minutes=180,
+    )
+    _assert_valid_and_lower_risk(result, expected_observed_utc=observed_utc)
 
 
 @settings(max_examples=150, deadline=None)
@@ -459,9 +605,98 @@ def test_explicit_malformed_weather_regressions_return_controlled_uncertainty(
         fetched_at=_FETCHED_AT,
         max_stale_minutes=180,
     )
-    assert result.status == "malformed_response"
-    assert result.observation is None
-    _assert_weather_invariants(result)
+    _assert_malformed_and_uncertain(result)
+
+
+@pytest.mark.parametrize(
+    "bad_timestamp",
+    [
+        # Invalid offset minutes (silently carried into hours by Python fromisoformat)
+        "2026-12-24T11:30:00+00:60",
+        "2026-12-24T16:30:00+05:60",
+        "2026-12-24T17:09:00+05:99",
+        "2026-12-24T09:30:00-00:60",
+        "2026-12-24T08:30:00-01:60",
+        "2026-12-24T16:30:00+05:60:00",
+        # Invalid offset seconds (silently carried into minutes by Python fromisoformat)
+        "2026-12-24T10:31:00+00:00:60",
+        "2026-12-24T10:31:39+00:00:99",
+        "2026-12-24T16:01:00+05:30:60",
+        "2026-12-24T04:59:00-05:30:60",
+        # Out-of-bounds total UTC offset (outside UTC-12:00..UTC+14:00)
+        "2026-12-25T00:30:01+14:00:01",
+        "2026-12-23T22:29:59-12:00:01",
+        "2026-12-25T00:31:00+14:01",
+        "2026-12-23T22:29:00-12:01",
+        # Non-ASCII digits in timezone offset
+        "2026-12-24T16:00:00+٠٥:٣٠",
+    ],
+)
+def test_explicit_invalid_timezone_offset_components_rejected(bad_timestamp: str) -> None:
+    result = parse_open_meteo_payload(
+        _make_valid_payload(bad_timestamp),
+        requested_lat=_REQ_LAT,
+        requested_lng=_REQ_LNG,
+        fetched_at=_FETCHED_AT,
+        max_stale_minutes=180,
+    )
+    _assert_malformed_and_uncertain(result)
+
+
+@pytest.mark.parametrize(
+    ("valid_timestamp", "tz_label", "expected_utc"),
+    [
+        # Explicit valid +05:30 IST control
+        (
+            "2026-12-24T16:00:00+05:30",
+            "IST",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-24T16:00:00+05:30:00",
+            "IST",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-24T11:29:59+00:59:59",
+            "UTC",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-24T10:30:00Z",
+            "UTC",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-24T10:30:00-00:00",
+            "UTC",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-25T00:30:00+14:00",
+            "UTC+14",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2026-12-23T22:30:00-12:00",
+            "UTC-12",
+            datetime(2026, 12, 24, 10, 30, 0, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_explicit_valid_timezone_offset_controls_accepted(
+    valid_timestamp: str,
+    tz_label: str,
+    expected_utc: datetime,
+) -> None:
+    result = parse_open_meteo_payload(
+        _make_valid_payload(valid_timestamp, tz_label=tz_label),
+        requested_lat=_REQ_LAT,
+        requested_lng=_REQ_LNG,
+        fetched_at=_FETCHED_AT,
+        max_stale_minutes=180,
+    )
+    _assert_valid_and_lower_risk(result, expected_observed_utc=expected_utc)
 
 
 def test_open_meteo_client_rejects_invalid_requested_coordinates_without_http_call() -> None:
