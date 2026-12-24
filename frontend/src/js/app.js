@@ -11,7 +11,7 @@ import {
   isDecimalPositive,
   localDatetimeToIso,
 } from "./format.js";
-import { getDict } from "./i18n.js";
+import { getDict, tErrorKey } from "./i18n.js";
 import { icons, logoSvg } from "./icons.js";
 import {
   compressImageToJpeg,
@@ -1553,7 +1553,7 @@ async function handleExternalContactCreate(ev) {
     expires_at: fd.get("expires_at"),
   });
   if (!built.ok) {
-    state.errors.externalContact = built.error;
+    state.errors.externalContact = tErrorKey(state.lang, built.errorKey);
     state.notices.externalContact = null;
     render();
     return;

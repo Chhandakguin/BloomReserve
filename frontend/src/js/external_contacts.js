@@ -34,43 +34,43 @@ export function normalizeWhatsAppPhone(raw) {
  */
 export function buildExternalContactPayload(input) {
   const name = String(input.name || "").trim();
-  if (!name) return { ok: false, error: "Contact name is required." };
+  if (!name) return { ok: false, errorKey: "contactErrNameRequired", field: "name" };
 
   const phoneNorm = normalizeWhatsAppPhone(input.phone);
   if (!phoneNorm.valid) {
-    return { ok: false, error: "Enter a valid 10-digit mobile number (or include country code)." };
+    return { ok: false, errorKey: "contactErrPhoneInvalid", field: "phone" };
   }
 
   const flowerType = String(input.flower_type || "").trim();
   if (!["marigold", "rose", "tuberose", "jasmine", "other"].includes(flowerType)) {
-    return { ok: false, error: "Select a valid flower type." };
+    return { ok: false, errorKey: "contactErrFlowerInvalid", field: "flower_type" };
   }
 
   const maxCap = String(input.max_capacity_kg || "").trim();
   if (!isDecimalPositive(maxCap) || !hasMaxDecimals(maxCap, 3)) {
-    return { ok: false, error: "Capacity must be greater than 0 kg (up to 3 decimals)." };
+    return { ok: false, errorKey: "contactErrCapInvalid", field: "max_capacity_kg" };
   }
 
   const price = String(input.price_per_kg || "").trim();
   if (!isDecimalNonNegative(price) || !hasMaxDecimals(price, 2)) {
-    return { ok: false, error: "Offer price must be ₹0 or more (up to 2 decimals)." };
+    return { ok: false, errorKey: "contactErrPriceInvalid", field: "price_per_kg" };
   }
 
   const varCost = String(input.variable_cost_per_kg ?? "0.00").trim() || "0.00";
   if (!isDecimalNonNegative(varCost) || !hasMaxDecimals(varCost, 2)) {
-    return { ok: false, error: "Variable cost must be ₹0 or more (up to 2 decimals)." };
+    return { ok: false, errorKey: "contactErrVarCostInvalid", field: "variable_cost_per_kg" };
   }
 
   const fixedCost = String(input.fixed_trip_cost ?? "0.00").trim() || "0.00";
   if (!isDecimalNonNegative(fixedCost) || !hasMaxDecimals(fixedCost, 2)) {
-    return { ok: false, error: "Fixed trip cost must be ₹0 or more (up to 2 decimals)." };
+    return { ok: false, errorKey: "contactErrFixedCostInvalid", field: "fixed_trip_cost" };
   }
 
   const deadlineIso = localDatetimeToIso(input.deadline_at);
   const expiresIso = localDatetimeToIso(input.expires_at);
   const nowMs = Date.now();
   if (!deadlineIso || !expiresIso || Date.parse(deadlineIso) <= nowMs || Date.parse(expiresIso) <= nowMs) {
-    return { ok: false, error: "Delivery deadline and offer expiry must be valid future times." };
+    return { ok: false, errorKey: "contactErrDatesInvalid", field: "deadline_at" };
   }
 
   return {

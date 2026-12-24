@@ -8,7 +8,8 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { getDict, tAmbiguityFlag, tFieldName } from "../src/js/i18n.js";
+import { buildExternalContactPayload } from "../src/js/external_contacts.js";
+import { getDict, SHARED_I18N_ALLOWLIST, tAmbiguityFlag, tErrorKey, tFieldName, tWeatherStatus } from "../src/js/i18n.js";
 import { renderInspection } from "../src/js/views/inspection.js";
 import { renderSettings } from "../src/js/views/settings.js";
 import { renderVoice } from "../src/js/views/voice.js";
@@ -113,4 +114,79 @@ test("P3-16: CSS reserves header/bottom-nav scroll offsets and index.html expose
   assert.ok(css.includes("scroll-margin-top:"), "Applies scroll-margin-top to headings and controls");
   assert.ok(css.includes("scroll-margin-bottom:"), "Applies scroll-margin-bottom to headings and controls");
   assert.ok(html.includes('id="skip-link"'), "Skip link has stable id for runtime localization");
+});
+
+test("P3-14 (Complete localization): Zero untranslated EN/BN/HI dictionary keys outside allowlist, deterministic HI inspection, localized weather statuses & structured errors", () => {
+  const en = getDict("en");
+  const bn = getDict("bn");
+  const hi = getDict("hi");
+
+  // 1. Key-by-key coverage audit across EN, BN, and HI
+  const untranslatedBn = [];
+  const untranslatedHi = [];
+  for (const key of Object.keys(en)) {
+    if (SHARED_I18N_ALLOWLIST.has(key)) continue;
+    if (typeof en[key] === "string") {
+      if (bn[key] === en[key]) untranslatedBn.push(key);
+      if (hi[key] === en[key]) untranslatedHi.push(key);
+    } else if (typeof en[key] === "function") {
+      if (String(bn[key]) === String(en[key])) untranslatedBn.push(`${key}()`);
+      if (String(hi[key]) === String(en[key])) untranslatedHi.push(`${key}()`);
+    }
+  }
+  assert.deepEqual(untranslatedBn, [], `Untranslated BN keys: ${untranslatedBn.join(", ")}`);
+  assert.deepEqual(untranslatedHi, [], `Untranslated HI keys: ${untranslatedHi.join(", ")}`);
+
+  // 2. Inspection in HI NEVER displays Bengali narrative, places EN notes in expandable English section, and hides raw weather status codes
+  const farmerSession = { workspace_id: "ws-i18n-insp", role: "farmer", mode: "demo" };
+  const sampleRes = {
+    observed_condition: "visibly_wilted",
+    freshness_risk: "elevated_risk",
+    vision_gate1_is_flower: true,
+    vision_gate2_clarity: "sufficient",
+    detected_flower_type: "rose",
+    flower_name_bn: "বাংলা_গোলাপ_শুধু",
+    visual_notes_en: "EN_ORIGINAL_PETAL_NOTES",
+    visual_notes_bn: "বাংলা_বর্ণনা_হিন্দিতে_আসবে_না",
+    risk_summary_en: "EN_ORIGINAL_RISK_SUMMARY",
+    risk_summary_bn: "বাংলা_ঝুঁকি_হিন্দিতে_আসবে_না",
+    weather_temp_c: null,
+    weather_humidity_pct: null,
+    weather_rain_mm: null,
+    risk_assumptions: { weather_source: { status: "malformed_response" } },
+  };
+
+  const hiInspectHtml = renderInspection({
+    lang: "hi",
+    session: farmerSession,
+    harvests: [{ id: "lot-1", flower_type: "rose", total_kg: "20.000", district: "Nadia", version: 1 }],
+    inspectLotId: "lot-1",
+    inspectImage: null,
+    inspectResult: sampleRes,
+    busy: {},
+    errors: {},
+  });
+
+  assert.ok(!hiInspectHtml.includes("বাংলা_গোলাপ_শুধু"), "HI must NOT display Bengali flower name");
+  assert.ok(!hiInspectHtml.includes("বাংলা_বর্ণনা_হিন্দিতে_আসবে_না"), "HI must NOT display Bengali visual notes");
+  assert.ok(!hiInspectHtml.includes("বাংলা_ঝুঁকি_হিন্দিতে_আসবে_না"), "HI must NOT display Bengali risk summary");
+  assert.ok(!hiInspectHtml.includes("malformed_response"), "Must NOT display raw weather status identifier");
+  assert.ok(hiInspectHtml.includes("गुलाब") && hiInspectHtml.includes("मुरझाया हुआ"), "Deterministic HI observation rendered");
+  assert.ok(hiInspectHtml.includes("मूल विवरण (English)") && hiInspectHtml.includes("EN_ORIGINAL_PETAL_NOTES"), "Original EN notes placed in labelled expandable section");
+
+  // Unknown weather status maps to generic localized unavailable message (never raw code)
+  for (const lang of ["en", "bn", "hi"]) {
+    const unknownText = tWeatherStatus(lang, "mystery_vendor_code_99");
+    assert.ok(!unknownText.includes("mystery_vendor_code_99"));
+    assert.equal(unknownText, getDict(lang).weatherUnavailableGeneric);
+  }
+
+  // 3. Structured phone validator error translates in EN, BN, HI
+  const invalidPhone = buildExternalContactPayload({ name: "Trader", phone: "123", flower_type: "rose" });
+  assert.equal(invalidPhone.ok, false);
+  assert.equal(invalidPhone.errorKey, "contactErrPhoneInvalid");
+  assert.equal(invalidPhone.field, "phone");
+  assert.ok(tErrorKey("en", invalidPhone.errorKey).includes("10-digit"));
+  assert.ok(tErrorKey("bn", invalidPhone.errorKey).includes("১০ সংখ্যার"));
+  assert.ok(tErrorKey("hi", invalidPhone.errorKey).includes("10 अंकों"));
 });

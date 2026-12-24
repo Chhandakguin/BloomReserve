@@ -3,7 +3,7 @@
  * Uses real Canvas JPEG compression and live backend `/api/harvests/{id}/inspect`.
  */
 import { esc, fmtKg, riskBadgeClass } from "../format.js";
-import { getDict, tCondition, tFlower, tRisk } from "../i18n.js";
+import { getDict, tCondition, tFlower, tRisk, tWeatherStatus } from "../i18n.js";
 import { icons } from "../icons.js";
 
 export function renderInspection(state) {
@@ -106,9 +106,38 @@ function renderInspectionResult(state, res, d) {
       ? "bg-risk-uncertain-container text-on-risk-uncertain-container border-risk-uncertain"
       : "bg-risk-low-container text-on-risk-low-container border-risk-low";
 
-  const visualNotes = state.lang === "en" ? res.visual_notes_en : res.visual_notes_bn || res.visual_notes_en;
-  const riskSummary = state.lang === "en" ? res.risk_summary_en : res.risk_summary_bn || res.risk_summary_en;
+  // P3-14: Explicit language selection — NEVER show Bengali narratives as Hindi!
+  const lang = state.lang;
+  let flowerDisplay;
+  let visualNotes;
+  let riskSummary;
+  let originalEnNotes = null;
+
+  if (lang === "en") {
+    flowerDisplay = tFlower("en", res.detected_flower_type);
+    visualNotes = res.visual_notes_en || "";
+    riskSummary = res.risk_summary_en || "";
+  } else if (lang === "hi") {
+    flowerDisplay = tFlower("hi", res.detected_flower_type);
+    const condHi = tCondition("hi", res.observed_condition);
+    const riskHi = tRisk("hi", res.freshness_risk);
+    visualNotes = d.hiInspectObsSummary(flowerDisplay, condHi);
+    riskSummary = d.hiInspectRiskSummary(riskHi);
+    if (res.visual_notes_en || res.risk_summary_en) {
+      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" — ");
+    }
+  } else {
+    // Bengali (or Santali fallback to Bengali narrative)
+    flowerDisplay = res.flower_name_bn || tFlower("bn", res.detected_flower_type);
+    visualNotes = res.visual_notes_bn || "";
+    riskSummary = res.risk_summary_bn || "";
+    if (!visualNotes && res.visual_notes_en) {
+      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" — ");
+    }
+  }
+
   const weatherSource = res.risk_assumptions && res.risk_assumptions.weather_source;
+  const weatherStatusText = tWeatherStatus(lang, weatherSource && weatherSource.status);
 
   return `<section class="border-t border-outline/20 pt-5 flex flex-col gap-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -120,25 +149,34 @@ function renderInspectionResult(state, res, d) {
 
     <div role="${isRejected ? "alert" : "status"}" class="rounded-lg border p-4 flex flex-col gap-1.5 ${boxCls}">
       <span class="font-label text-label-md font-semibold">${esc(d.visionResultTitle)}: ${esc(tCondition(state.lang, res.observed_condition))}</span>
-      <span class="font-label text-label-sm">${esc(res.flower_name_bn || tFlower(state.lang, res.detected_flower_type))}</span>
-      <p class="font-body text-body-md mt-1">${esc(visualNotes)}</p>
+      <span class="font-label text-label-sm">${esc(flowerDisplay)}</span>
+      ${visualNotes ? `<p class="font-body text-body-md mt-1">${esc(visualNotes)}</p>` : ""}
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div class="border-l-2 border-primary pl-3">
         <span class="font-label text-label-sm text-on-surface-variant uppercase">${esc(d.riskResultTitle)}</span>
-        <p class="font-body text-body-md text-on-surface mt-1">${esc(riskSummary)}</p>
+        ${riskSummary ? `<p class="font-body text-body-md text-on-surface mt-1">${esc(riskSummary)}</p>` : ""}
       </div>
       <div class="border-l-2 border-outline/30 pl-3 flex flex-col gap-1">
         <span class="font-label text-label-sm text-on-surface-variant uppercase">Open-Meteo</span>
         ${
           res.weather_temp_c !== null && res.weather_temp_c !== undefined
             ? `<span class="font-label text-body-md font-semibold tabular-nums">${esc(res.weather_temp_c)}°C • ${esc(res.weather_humidity_pct)}% RH • ${esc(res.weather_rain_mm)} mm</span>`
-            : `<span class="font-label text-label-sm text-on-surface">${esc(weatherSource ? weatherSource.status : "unavailable")}</span>`
+            : `<span class="font-label text-label-sm text-on-surface">${esc(weatherStatusText)}</span>`
         }
         <span class="font-label text-label-sm text-on-surface-variant">${esc(d.weatherNote)}</span>
       </div>
     </div>
+
+    ${
+      originalEnNotes
+        ? `<details class="rounded-lg bg-surface-container p-3">
+             <summary class="font-label text-label-sm font-semibold text-on-surface cursor-pointer min-h-[48px] flex items-center">${esc(d.originalNotesEnTitle)}</summary>
+             <p class="mt-2 font-body text-body-sm text-on-surface-variant" lang="en">${esc(originalEnNotes)}</p>
+           </details>`
+        : ""
+    }
 
     <p class="font-label text-label-sm text-on-surface-variant">${esc(d.noFakeHours)}</p>
 
