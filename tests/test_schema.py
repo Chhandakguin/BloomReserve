@@ -751,21 +751,25 @@ def test_workspace_mode_constraint_enforced(db_session: Session) -> None:
     db_session.rollback()
 
 
-def test_overlapping_in_memory_sqlite_sessions_preserve_committed_writes() -> None:
-    """Regression: Overlapping sessions on an in-memory SQLite engine must use
-    independent connections so closing Session B never rolls back Session A's commit.
+def test_in_memory_sqlite_explicitly_rejects_concurrent_and_overlapping_usage() -> None:
+    """In-memory SQLite is restricted to sequential single-connection unit tests:
+    - Multi-connection pool configuration fails fast with ValueError.
+    - Overlapping checkout fails immediately with TimeoutError instead of silently
+      sharing a StaticPool connection and losing writes.
     """
-    from concurrent.futures import ThreadPoolExecutor
-    import threading
+    from sqlalchemy.exc import TimeoutError as SATimeoutError
     from app.db.locks import atomic_write_transaction
     from app.db.session import create_session_factory
+
+    with pytest.raises(ValueError, match="sequential single-connection"):
+        create_db_engine("sqlite:///:memory:", pool_size=2)
+    with pytest.raises(ValueError, match="sequential single-connection"):
+        create_db_engine("sqlite:///:memory:", max_overflow=1)
 
     engine = create_db_engine("sqlite:///:memory:")
     init_db(engine)
     session_factory = create_session_factory(engine)
     try:
-        # 1. Exact overlapping reproduction: A writes inside atomic_write_transaction;
-        # B executes SELECT 1 and closes before A commits.
         session_a = session_factory()
         session_b = session_factory()
         try:
@@ -773,33 +777,76 @@ def test_overlapping_in_memory_sqlite_sessions_preserve_committed_writes() -> No
                 session_a.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
                 session_a.flush()
 
-                assert session_b.execute(text("SELECT 1")).scalar_one() == 1
-                session_b.close()
+                # Unsupported overlapping session checkout is explicitly rejected immediately.
+                with pytest.raises(SATimeoutError):
+                    session_b.execute(text("SELECT 1"))
         finally:
+            session_b.close()
             session_a.close()
 
+        # Sequential checkout works cleanly and Session A's committed write is preserved.
         with session_factory() as check_session:
             count = check_session.execute(
                 text("SELECT count(*) FROM workspaces")
             ).scalar_one()
             assert count == 1
-
-        # 2. Multi-thread concurrent writes on shared in-memory SQLite
-        barrier = threading.Barrier(4)
-
-        def _write_worker(_i: int) -> None:
-            with session_factory() as s:
-                barrier.wait()
-                with atomic_write_transaction(s):
-                    s.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(_write_worker, range(4)))
-
-        with session_factory() as check_session:
-            count = check_session.execute(
-                text("SELECT count(*) FROM workspaces")
-            ).scalar_one()
-            assert count == 5
     finally:
         engine.dispose()
+
+
+def test_overlapping_file_sqlite_wal_sessions_preserve_committed_writes() -> None:
+    """Regression: Against the supported concurrent SQLite configuration (temporary
+    file-based SQLite with WAL), overlapping Session B `SELECT 1` + `close()` never
+    rolls back Session A's uncommitted write, and concurrent writers persist all rows.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from app.db.locks import atomic_write_transaction
+    from app.db.session import create_session_factory
+
+    cache_dir = Path(".pytest_cache")
+    cache_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as temp_dir:
+        db_file = Path(temp_dir) / "overlapping_wal.db"
+        engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+        init_db(engine)
+        session_factory = create_session_factory(engine)
+        try:
+            # 1. Overlapping Session A inside atomic_write_transaction + Session B SELECT 1 & close
+            session_a = session_factory()
+            session_b = session_factory()
+            try:
+                with atomic_write_transaction(session_a):
+                    session_a.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
+                    session_a.flush()
+
+                    assert session_b.execute(text("SELECT 1")).scalar_one() == 1
+                    session_b.close()
+            finally:
+                session_a.close()
+
+            with session_factory() as check_session:
+                count = check_session.execute(
+                    text("SELECT count(*) FROM workspaces")
+                ).scalar_one()
+                assert count == 1
+
+            # 2. Multi-thread concurrent writes on file-based SQLite WAL
+            barrier = threading.Barrier(4)
+
+            def _write_worker(_i: int) -> None:
+                with session_factory() as s:
+                    barrier.wait()
+                    with atomic_write_transaction(s):
+                        s.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(_write_worker, range(4)))
+
+            with session_factory() as check_session:
+                count = check_session.execute(
+                    text("SELECT count(*) FROM workspaces")
+                ).scalar_one()
+                assert count == 5
+        finally:
+            engine.dispose()

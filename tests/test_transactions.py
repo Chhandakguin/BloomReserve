@@ -1774,136 +1774,155 @@ def test_expiry_is_revalidated_after_waiting_for_write_lock() -> None:
             engine.dispose()
 
 
-def test_in_memory_sqlite_authenticated_get_harvests_during_uncommitted_same_table_update(
+def test_file_sqlite_wal_authenticated_get_harvests_during_uncommitted_same_table_update(
     test_settings,
 ) -> None:
     """Regression: Authenticated `GET /api/harvests` during an uncommitted same-table
-    update on an in-memory SQLite engine must serialize cleanly (no HTTP 500 / SQLITE_LOCKED,
-    no deadlocks, no lost writes) across commit, rollback/exception, and concurrent load.
+    update on temporary file-based SQLite with WAL must succeed with true WAL snapshot
+    isolation (no HTTP 500, no deadlocks, no dirty reads, no lost writes) across commit,
+    rollback/exception, and mixed concurrent reader/writer load.
     """
-    import time
     from app.db.locks import atomic_write_transaction
     from app.main import create_app
 
-    engine = create_db_engine("sqlite:///:memory:")
-    init_db(engine)
-    sf = create_session_factory(engine)
-    app = create_app(engine=engine, settings=test_settings)
+    cache_dir = Path(".pytest_cache")
+    cache_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as temp_dir:
+        db_file = Path(temp_dir) / "wal_reader_writer.db"
+        engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+        init_db(engine)
+        sf = create_session_factory(engine)
+        app = create_app(engine=engine, settings=test_settings)
 
-    try:
-        with TestClient(app) as setup_client:
-            _ws, farmer_hdr, buyer_hdr = _setup_demo_tokens(setup_client)
-            lot = setup_client.post(
-                "/api/harvests",
-                json={
-                    "client_request_id": str(uuid.uuid4()),
-                    "flower_type": "marigold",
-                    "total_kg": "50.000",
-                    "district": "Purba Medinipur",
-                    "min_acceptable_price_per_kg": "40.00",
-                    "fallback_net_per_kg": "15.00",
-                },
-                headers=farmer_hdr,
-            ).json()
-            lot_id = uuid.UUID(lot["id"])
+        try:
+            with TestClient(app) as setup_client:
+                _ws, farmer_hdr, buyer_hdr = _setup_demo_tokens(setup_client)
+                lot = setup_client.post(
+                    "/api/harvests",
+                    json={
+                        "client_request_id": str(uuid.uuid4()),
+                        "flower_type": "marigold",
+                        "total_kg": "50.000",
+                        "district": "Purba Medinipur",
+                        "min_acceptable_price_per_kg": "40.00",
+                        "fallback_net_per_kg": "15.00",
+                    },
+                    headers=farmer_hdr,
+                ).json()
+                lot_id = uuid.UUID(lot["id"])
 
-        # Case 1: Uncommitted UPDATE on harvest_lots -> commits while authenticated GET /api/harvests runs
-        write_started = threading.Event()
-        reader_launched = threading.Event()
+            # Case 1: Uncommitted UPDATE on harvest_lots while authenticated GET /api/harvests runs.
+            # Under SQLite WAL, reader runs concurrently WITHOUT blocking or HTTP 500, sees the
+            # pre-commit snapshot ("Purba Medinipur"), and post-commit sees "Howrah" (no lost write).
+            write_flushed = threading.Event()
+            reader_done = threading.Event()
 
-        def _uncommitted_update_then_commit() -> None:
-            with sf() as writer_db:
-                with atomic_write_transaction(writer_db):
-                    orm_lot = writer_db.get(HarvestLot, lot_id)
-                    assert orm_lot is not None
-                    orm_lot.district = "Howrah"
-                    orm_lot.version += 1
-                    writer_db.flush()
-                    write_started.set()
-                    reader_launched.wait(timeout=3.0)
-                    time.sleep(0.10)
-
-        def _authenticated_get_harvests() -> tuple[int, list[dict]]:
-            write_started.wait(timeout=3.0)
-            reader_launched.set()
-            with TestClient(app) as reader_client:
-                resp = reader_client.get("/api/harvests", headers=farmer_hdr)
-                return resp.status_code, resp.json()
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_writer = pool.submit(_uncommitted_update_then_commit)
-            f_reader = pool.submit(_authenticated_get_harvests)
-            f_writer.result(timeout=5.0)
-            status_code, rows = f_reader.result(timeout=5.0)
-
-        assert status_code == 200
-        assert len(rows) == 1
-        assert rows[0]["district"] == "Howrah"
-        assert rows[0]["version"] == 2
-
-        # Case 2: Uncommitted UPDATE on harvest_lots -> raises & rolls back while GET /api/harvests runs
-        write_started2 = threading.Event()
-        reader_launched2 = threading.Event()
-
-        def _uncommitted_update_then_fail() -> None:
-            with sf() as writer_db:
-                with pytest.raises(RuntimeError, match="forced_rollback"):
+            def _uncommitted_update_then_commit() -> None:
+                with sf() as writer_db:
                     with atomic_write_transaction(writer_db):
                         orm_lot = writer_db.get(HarvestLot, lot_id)
                         assert orm_lot is not None
-                        orm_lot.district = "ShouldNeverCommit"
+                        orm_lot.district = "Howrah"
+                        orm_lot.version += 1
                         writer_db.flush()
-                        write_started2.set()
-                        reader_launched2.wait(timeout=3.0)
-                        time.sleep(0.10)
-                        raise RuntimeError("forced_rollback")
+                        write_flushed.set()
+                        assert reader_done.wait(timeout=5.0), "Reader deadlocked against WAL writer"
 
-        def _authenticated_buyer_get() -> tuple[int, list[dict]]:
-            write_started2.wait(timeout=3.0)
-            reader_launched2.set()
-            with TestClient(app) as reader_client:
-                resp = reader_client.get("/api/harvests", headers=buyer_hdr)
-                return resp.status_code, resp.json()
+            def _authenticated_get_harvests_during_write() -> tuple[int, list[dict]]:
+                assert write_flushed.wait(timeout=5.0)
+                try:
+                    with TestClient(app) as reader_client:
+                        resp = reader_client.get("/api/harvests", headers=farmer_hdr)
+                        return resp.status_code, resp.json()
+                finally:
+                    reader_done.set()
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_writer2 = pool.submit(_uncommitted_update_then_fail)
-            f_reader2 = pool.submit(_authenticated_buyer_get)
-            f_writer2.result(timeout=5.0)
-            status_code2, rows2 = f_reader2.result(timeout=5.0)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_writer = pool.submit(_uncommitted_update_then_commit)
+                f_reader = pool.submit(_authenticated_get_harvests_during_write)
+                status_code, during_rows = f_reader.result(timeout=5.0)
+                f_writer.result(timeout=5.0)
 
-        assert status_code2 == 200
-        assert len(rows2) == 1
-        assert rows2[0]["district"] == "Howrah"
-        assert "min_acceptable_price_per_kg" not in rows2[0]
+            assert status_code == 200
+            assert len(during_rows) == 1
+            assert during_rows[0]["district"] == "Purba Medinipur"
+            assert during_rows[0]["version"] == 1
 
-        # Case 3: Mixed concurrent readers (GET /api/harvests) and writers (POST /api/harvests)
-        barrier = threading.Barrier(8)
+            with TestClient(app) as check_client:
+                after_commit = check_client.get("/api/harvests", headers=farmer_hdr)
+                assert after_commit.status_code == 200
+                assert after_commit.json()[0]["district"] == "Howrah"
+                assert after_commit.json()[0]["version"] == 2
 
-        def _mixed_worker(idx: int) -> int:
-            with TestClient(app) as worker_client:
-                barrier.wait()
-                if idx % 2 == 0:
-                    resp = worker_client.post(
-                        "/api/harvests",
-                        json={
-                            "client_request_id": str(uuid.uuid4()),
-                            "flower_type": "rose",
-                            "total_kg": "10.000",
-                            "district": f"District-{idx}",
-                        },
-                        headers=farmer_hdr,
-                    )
+            # Case 2: Uncommitted UPDATE that raises & rolls back while buyer GET /api/harvests runs
+            write_flushed2 = threading.Event()
+            reader_done2 = threading.Event()
+
+            def _uncommitted_update_then_fail() -> None:
+                with sf() as writer_db:
+                    with pytest.raises(RuntimeError, match="forced_rollback"):
+                        with atomic_write_transaction(writer_db):
+                            orm_lot = writer_db.get(HarvestLot, lot_id)
+                            assert orm_lot is not None
+                            orm_lot.district = "ShouldNeverCommit"
+                            writer_db.flush()
+                            write_flushed2.set()
+                            assert reader_done2.wait(timeout=5.0)
+                            raise RuntimeError("forced_rollback")
+
+            def _authenticated_buyer_get_during_failed_write() -> tuple[int, list[dict]]:
+                assert write_flushed2.wait(timeout=5.0)
+                try:
+                    with TestClient(app) as reader_client:
+                        resp = reader_client.get("/api/harvests", headers=buyer_hdr)
+                        return resp.status_code, resp.json()
+                finally:
+                    reader_done2.set()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_writer2 = pool.submit(_uncommitted_update_then_fail)
+                f_reader2 = pool.submit(_authenticated_buyer_get_during_failed_write)
+                status_code2, rows2 = f_reader2.result(timeout=5.0)
+                f_writer2.result(timeout=5.0)
+
+            assert status_code2 == 200
+            assert len(rows2) == 1
+            assert rows2[0]["district"] == "Howrah"
+            assert "min_acceptable_price_per_kg" not in rows2[0]
+
+            with TestClient(app) as check_client:
+                after_rb = check_client.get("/api/harvests", headers=farmer_hdr)
+                assert after_rb.status_code == 200
+                assert after_rb.json()[0]["district"] == "Howrah"
+
+            # Case 3: Mixed concurrent readers (GET /api/harvests) and writers (POST /api/harvests)
+            barrier = threading.Barrier(8)
+
+            def _mixed_worker(idx: int) -> int:
+                with TestClient(app) as worker_client:
+                    barrier.wait()
+                    if idx % 2 == 0:
+                        resp = worker_client.post(
+                            "/api/harvests",
+                            json={
+                                "client_request_id": str(uuid.uuid4()),
+                                "flower_type": "rose",
+                                "total_kg": "10.000",
+                                "district": f"District-{idx}",
+                            },
+                            headers=farmer_hdr,
+                        )
+                        return resp.status_code
+                    resp = worker_client.get("/api/harvests", headers=farmer_hdr)
                     return resp.status_code
-                resp = worker_client.get("/api/harvests", headers=farmer_hdr)
-                return resp.status_code
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            codes = list(pool.map(_mixed_worker, range(8)))
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                codes = list(pool.map(_mixed_worker, range(8)))
 
-        assert sorted(codes) == [200, 200, 200, 200, 201, 201, 201, 201]
+            assert sorted(codes) == [200, 200, 200, 200, 201, 201, 201, 201]
 
-        with TestClient(app) as check_client:
-            all_lots = check_client.get("/api/harvests", headers=farmer_hdr).json()
-            assert len(all_lots) == 5  # 1 initial + 4 concurrent writes (zero lost writes)
-    finally:
-        engine.dispose()
+            with TestClient(app) as check_client:
+                all_lots = check_client.get("/api/harvests", headers=farmer_hdr).json()
+                assert len(all_lots) == 5  # 1 initial + 4 concurrent writes (zero lost writes)
+        finally:
+            engine.dispose()

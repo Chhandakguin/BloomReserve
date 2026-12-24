@@ -1,22 +1,24 @@
 """Database engine, session factory, and schema initialization.
 
-Supports both SQLite (local development and pytest) and PostgreSQL (Supabase deploy).
-- SQLite: Enforces `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 10000`, and `WAL` mode.
-- PostgreSQL: Disables `psycopg` v3 automatic server-side prepared statements for Supabase
-  pooler compatibility, supports optional isolated `search_path` schemas, and enforces
-  Row-Level Security (`ENABLE ROW LEVEL SECURITY`) + Data API role (`PUBLIC`, `anon`,
-  `authenticated`) privilege revocation on all application tables.
+Supported configurations and concurrency boundaries:
+- PostgreSQL (Supabase deploy): Full multi-connection concurrency via `SELECT ... FOR UPDATE`,
+  `psycopg` v3 `prepare_threshold=None` pooler compatibility, optional isolated `search_path`
+  schemas, and automatic Row-Level Security (`ENABLE ROW LEVEL SECURITY`) + Data API role
+  (`PUBLIC`, `anon`, `authenticated`) privilege revocation.
+- File-based SQLite (local dev & concurrent tests): Independent OS connections with
+  `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 10000`, `PRAGMA journal_mode = WAL`,
+  and `BEGIN IMMEDIATE` write transactions.
+- In-memory SQLite (`sqlite://` / `sqlite:///:memory:`): Restricted to sequential
+  single-connection unit tests via `QueuePool(pool_size=1, max_overflow=0, pool_timeout=0)`.
+  Overlapping or concurrent checkouts fail immediately instead of silently sharing a
+  connection and losing writes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Generator
 import re
-import sqlite3
-import threading
 from typing import Any
-import uuid
-import weakref
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -27,52 +29,6 @@ from app.db.base import Base
 
 _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPABASE_RESTRICTED_ROLES = ("anon", "authenticated")
-
-
-class _SharedMemorySQLiteConnection(sqlite3.Connection):
-    """SQLite connection subclass for named shared in-memory engines.
-
-    Coordinates reader and writer transactions with an engine-scoped RLock so
-    concurrent connections never hit SQLite shared-cache `SQLITE_LOCKED` table
-    errors, while guaranteeing the lock is released strictly AFTER DBAPI
-    `commit()`, `rollback()`, or `close()` finishes (even on exceptions).
-    """
-
-    _tx_lock: threading.RLock | None = None
-    _lock_depth: int = 0
-
-    def acquire_tx_lock(self) -> None:
-        lock = self._tx_lock
-        if lock is not None:
-            lock.acquire()
-            self._lock_depth += 1
-
-    def release_tx_locks(self) -> None:
-        lock = self._tx_lock
-        if lock is None:
-            self._lock_depth = 0
-            return
-        while self._lock_depth > 0:
-            self._lock_depth -= 1
-            lock.release()
-
-    def commit(self) -> None:
-        try:
-            super().commit()
-        finally:
-            self.release_tx_locks()
-
-    def rollback(self) -> None:
-        try:
-            super().rollback()
-        finally:
-            self.release_tx_locks()
-
-    def close(self) -> None:
-        try:
-            super().close()
-        finally:
-            self.release_tx_locks()
 
 
 def _is_sqlite_url(database_url: str) -> bool:
@@ -117,47 +73,31 @@ def create_db_engine(
 
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
-    anchor_conn: sqlite3.Connection | None = None
-    tx_lock: threading.RLock | None = None
     is_sqlite = _is_sqlite_url(url)
     is_memory = is_sqlite and _is_sqlite_memory_url(url)
 
     if is_sqlite:
+        engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
         if is_memory:
-            # Give concurrent sessions independent connections to a named shared
-            # in-memory SQLite database instead of sharing one StaticPool connection,
-            # coordinated via a single engine-scoped transaction lock for both
-            # readers and writers.
-            mem_name = f"br_mem_{uuid.uuid4().hex}"
-            shared_uri = f"file:{mem_name}?mode=memory&cache=shared"
-            tx_lock = threading.RLock()
-
-            def _connect_shared_memory() -> _SharedMemorySQLiteConnection:
-                conn = sqlite3.connect(
-                    shared_uri,
-                    uri=True,
-                    check_same_thread=False,
-                    timeout=10.0,
-                    factory=_SharedMemorySQLiteConnection,
+            if (pool_size is not None and pool_size != 1) or (
+                max_overflow is not None and max_overflow != 0
+            ):
+                raise ValueError(
+                    "In-memory SQLite is restricted to sequential single-connection unit tests "
+                    "(pool_size=1, max_overflow=0); use file-based SQLite WAL or PostgreSQL "
+                    "for concurrent connections."
                 )
-                conn._tx_lock = tx_lock
-                conn._lock_depth = 0
-                return conn
-
-            anchor_conn = sqlite3.connect(
-                shared_uri,
-                uri=True,
-                check_same_thread=False,
-                timeout=10.0,
-            )
-            engine_kwargs["creator"] = _connect_shared_memory
+            # Single-connection QueuePool with timeout=0 explicitly rejects overlapping
+            # or concurrent checkouts instead of silently sharing a StaticPool connection.
             engine_kwargs["poolclass"] = QueuePool
+            engine_kwargs["pool_size"] = 1
+            engine_kwargs["max_overflow"] = 0
+            engine_kwargs["pool_timeout"] = 0
+        else:
             if pool_size is not None:
                 engine_kwargs["pool_size"] = pool_size
             if max_overflow is not None:
                 engine_kwargs["max_overflow"] = max_overflow
-        else:
-            engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
     else:
         engine_kwargs["pool_pre_ping"] = True
         # Disable psycopg v3 auto-prepared statements so both Session (:5432) and
@@ -168,37 +108,10 @@ def create_db_engine(
         if max_overflow is not None:
             engine_kwargs["max_overflow"] = max_overflow
 
-    engine = create_engine("sqlite://" if is_memory else url, **engine_kwargs)
+    engine = create_engine(url, **engine_kwargs)
     setattr(engine, "_bloomreserve_schema", target_schema)
 
     if is_sqlite:
-        if is_memory and anchor_conn is not None and tx_lock is not None:
-            setattr(engine, "_bloomreserve_sqlite_shared_memory", True)
-            setattr(engine, "_bloomreserve_tx_lock", tx_lock)
-            setattr(engine, "_bloomreserve_anchor_conn", anchor_conn)
-            finalizer = weakref.finalize(engine, anchor_conn.close)
-
-            @event.listens_for(engine, "begin")
-            def _acquire_shared_memory_tx_lock(conn: Any) -> None:
-                dbapi_conn = conn.connection.dbapi_connection
-                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
-                    dbapi_conn.acquire_tx_lock()
-
-            @event.listens_for(engine, "checkin")
-            def _release_on_checkin(dbapi_conn: Any, _conn_rec: Any) -> None:
-                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
-                    dbapi_conn.release_tx_locks()
-
-            @event.listens_for(engine, "invalidate")
-            def _release_on_invalidate(
-                dbapi_conn: Any, _conn_rec: Any, _exc: Any
-            ) -> None:
-                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
-                    dbapi_conn.release_tx_locks()
-
-            @event.listens_for(engine, "engine_disposed")
-            def _close_memory_anchor(_eng: Engine) -> None:
-                finalizer()
 
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
