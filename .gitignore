@@ -36,6 +36,8 @@ ENV/
 # Packaging & build artifacts
 build/
 dist/
+frontend/node_modules/
+frontend/dist/
 *.egg-info/
 
 # IDE & OS files

@@ -1,0 +1,204 @@
+/**
+ * 04 Voice & Review View (BR01 draft-only intake -> explicit POST /api/harvests).
+ * Supports real MediaRecorder capture, audio file upload, offline IndexedDB drafts, and manual entry.
+ */
+import { esc, fmtKg } from "../format.js";
+import { getDict, tFlower, tStorage } from "../i18n.js";
+import { icons } from "../icons.js";
+import { canRecordAudio } from "../media.js";
+
+export function renderVoice(state) {
+  const d = getDict(state.lang);
+  const f = state.harvestForm;
+  const vr = state.voiceResult;
+  const recActive = state.voiceRecording;
+  const hasMic = canRecordAudio();
+
+  return `<div class="flex flex-col gap-6">
+    <header class="flex flex-wrap items-center justify-between gap-2 border-b border-outline/20 pb-3">
+      <div class="flex items-center gap-2.5">
+        <button type="button" data-action="nav" data-route="home" aria-label="${esc(d.back)}"
+          class="min-h-[48px] min-w-[48px] rounded-lg bg-surface-container border border-outline/30 flex items-center justify-center text-on-surface">
+          ${icons.back()}
+        </button>
+        <div>
+          <h1 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-primary">${esc(d.voiceTitle)}</h1>
+          <span class="font-label text-label-sm text-on-surface-variant">${esc(d.voiceSub)}</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="rounded-xl bg-surface-container p-5 flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="font-headline text-title-md text-on-surface">${esc(d.speakHarvest)}</h2>
+        <label class="flex items-center gap-2 font-label text-label-sm text-on-surface">
+          <span>${esc(d.speechLangLabel)}</span>
+          <select id="voice-lang-hint" data-action="set-speech-lang" class="min-h-[48px] min-w-[120px]">
+            <option value="bn" ${state.speechLang === "bn" ? "selected" : ""}>বাংলা (bn)</option>
+            <option value="hi" ${state.speechLang === "hi" ? "selected" : ""}>हिन्दी (hi)</option>
+            <option value="en" ${state.speechLang === "en" ? "selected" : ""}>English (en)</option>
+            <option value="mixed" ${state.speechLang === "mixed" ? "selected" : ""}>Mixed</option>
+            <option value="auto" ${state.speechLang === "auto" ? "selected" : ""}>Auto</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="rounded-lg bg-surface p-4 flex flex-col items-center text-center gap-3">
+        ${
+          recActive
+            ? `<span class="px-3 py-1 rounded-full bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm tabular-nums">
+                 ${esc(d.recording)} ${esc(state.voiceSeconds.toFixed(1))}s
+               </span>
+               <button type="button" data-action="voice-stop"
+                 class="min-h-[56px] w-full max-w-xs px-5 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2">
+                 ${icons.stop("w-5 h-5")}<span>${esc(d.stopExtract)}</span>
+               </button>`
+            : state.busy.voice
+              ? `<div class="flex items-center gap-2.5 font-label text-label-md text-on-surface">
+                   ${icons.spinner("w-5 h-5 animate-spin text-primary")}
+                   <span>${esc(d.extracting)}</span>
+                 </div>`
+              : `<p class="font-body text-body-md text-on-surface">${esc(hasMic ? d.micReady : d.micDenied)}</p>
+                 <button type="button" data-action="voice-start" ${hasMic ? "" : "disabled"}
+                   class="min-h-[56px] w-full max-w-xs px-5 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2 disabled:opacity-50">
+                   ${icons.mic("w-5 h-5")}<span>${esc(d.tapRecord)}</span>
+                 </button>
+                 <label class="min-h-[48px] px-4 py-2 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center justify-center cursor-pointer">
+                   <span>${esc(d.uploadAudioAlt)}</span>
+                   <input type="file" id="voice-file-input" accept="audio/wav,audio/mpeg,audio/ogg,audio/mp4,audio/webm,.wav,.mp3,.ogg,.m4a,.webm" class="sr-only">
+                 </label>`
+        }
+      </div>
+
+      ${
+        state.errors.voice
+          ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high p-3 font-label text-label-sm">${esc(state.errors.voice)}</div>`
+          : ""
+      }
+
+      ${
+        vr
+          ? `<div class="rounded-lg bg-risk-low-container text-on-risk-low-container border border-risk-low p-4 flex flex-col gap-2">
+               <div class="flex flex-wrap items-center justify-between gap-2">
+                 <span class="font-label text-label-md font-semibold">${esc(d.transcriptLabel)} (${esc(vr.stt_provider)} • ${esc(vr.detected_language)})</span>
+                 ${
+                   vr.confirmation_audio
+                     ? `<button type="button" data-action="play-voice-confirm" class="min-h-[48px] px-3 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
+                          ${icons.speaker("w-4 h-4")}<span>${esc(d.listenBn)}</span>
+                        </button>`
+                     : ""
+                 }
+               </div>
+               <p class="font-body text-body-md text-on-surface">${esc(vr.transcript)}</p>
+               ${
+                 vr.missing_required_fields && vr.missing_required_fields.length > 0
+                   ? `<p class="font-label text-label-sm text-risk-uncertain font-semibold">${esc(d.missingFieldsLabel)}: ${esc(vr.missing_required_fields.join(", "))}</p>`
+                   : ""
+               }
+               ${
+                 vr.ambiguity_flags && vr.ambiguity_flags.length > 0
+                   ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(vr.ambiguity_flags.join(", "))}</p>`
+                   : ""
+               }
+               ${
+                 vr.confirmation_text_bn && state.lang !== "en"
+                   ? `<p class="font-label text-label-sm text-on-surface">${esc(vr.confirmation_text_bn)}</p>`
+                   : vr.confirmation_text_en
+                     ? `<p class="font-label text-label-sm text-on-surface">${esc(vr.confirmation_text_en)}</p>`
+                     : ""
+               }
+             </div>`
+          : ""
+      }
+    </section>
+
+    <section id="review-form" class="border-t border-outline/20 pt-5 flex flex-col gap-4">
+      <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-headline-md text-primary">${esc(d.reviewTitle)}</h2>
+
+      <form id="harvest-form" class="grid grid-cols-1 sm:grid-cols-2 gap-4" novalidate>
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.flowerType)} *</span>
+          <select name="flower_type" required class="w-full">
+            ${["marigold", "rose", "tuberose", "jasmine", "other"]
+              .map(
+                (ft) =>
+                  `<option value="${ft}" ${f.flower_type === ft ? "selected" : ""}>${esc(tFlower(state.lang, ft))}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.qtyKg)} *</span>
+          <input name="total_kg" type="number" step="0.001" min="0.001" required value="${esc(f.total_kg)}" placeholder="100" class="w-full tabular-nums">
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.storageCond)} *</span>
+          <select name="storage_condition" required class="w-full">
+            ${["shaded", "ambient", "refrigerated"]
+              .map(
+                (sc) =>
+                  `<option value="${sc}" ${f.storage_condition === sc ? "selected" : ""}>${esc(tStorage(state.lang, sc))}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.district)} *</span>
+          <input name="district" type="text" required value="${esc(f.district)}" placeholder="Panskura / Jalpaiguri" class="w-full">
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.minPrice)} *</span>
+          <input name="min_acceptable_price_per_kg" type="number" step="0.01" min="0" required value="${esc(f.min_acceptable_price_per_kg)}" placeholder="40.00" class="w-full tabular-nums">
+        </label>
+
+        <label class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.fallbackPerKg)}</span>
+          <input name="fallback_net_per_kg" type="number" step="0.01" min="0" value="${esc(f.fallback_net_per_kg)}" placeholder="15.00" class="w-full tabular-nums">
+        </label>
+
+        ${
+          state.errors.harvestForm
+            ? `<div role="alert" class="sm:col-span-2 rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high p-3 font-label text-label-sm">${esc(state.errors.harvestForm)}</div>`
+            : ""
+        }
+
+        ${
+          state.notices.harvestForm
+            ? `<div role="status" class="sm:col-span-2 rounded-lg bg-risk-low-container text-on-risk-low-container border border-risk-low p-4 flex flex-wrap items-center justify-between gap-3">
+                 <span class="font-label text-label-md font-semibold">${esc(state.notices.harvestForm)}</span>
+                 ${
+                   state.lastCreatedLotId
+                     ? `<button type="button" data-action="open-inspect" data-lot-id="${esc(state.lastCreatedLotId)}"
+                          class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md inline-flex items-center gap-1.5">
+                          <span>${esc(d.goInspect)}</span>${icons.arrowRight("w-4 h-4")}
+                        </button>`
+                     : ""
+                 }
+               </div>`
+            : ""
+        }
+
+        <div class="sm:col-span-2 flex flex-wrap gap-3 pt-2">
+          <button type="submit" ${state.busy.harvestSave ? "disabled" : ""}
+            class="min-h-[52px] flex-1 px-6 py-3 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2 disabled:opacity-60">
+            ${state.busy.harvestSave ? icons.spinner() : ""}
+            <span>${esc(state.busy.harvestSave ? d.savingHarvest : d.saveHarvest)}</span>
+          </button>
+          <button type="button" data-action="save-draft-offline"
+            class="min-h-[52px] px-5 py-3 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-md">
+            ${esc(d.saveDraftOffline)}
+          </button>
+        </div>
+      </form>
+      ${
+        state.harvestForm.client_request_id
+          ? `<p class="font-label text-label-sm text-on-surface-variant">Idempotency ID: <code class="tabular-nums">${esc(state.harvestForm.client_request_id)}</code></p>`
+          : ""
+      }
+    </section>
+  </div>`;
+}

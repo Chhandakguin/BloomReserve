@@ -1,0 +1,132 @@
+/**
+ * 07 Harvests & Orders View — authoritative lists from /api/harvests and /api/orders.
+ */
+import {
+  esc,
+  flowerImage,
+  fmtInr,
+  fmtKg,
+  fmtTime,
+  orderBadgeClass,
+  riskBadgeClass,
+} from "../format.js";
+import { getDict, tFlower, tOrderStatus, tRisk, tStorage } from "../i18n.js";
+import { icons } from "../icons.js";
+
+export function renderHarvestsOrders(state) {
+  const d = getDict(state.lang);
+  const tab = state.hoTab === "orders" ? "orders" : "harvests";
+  const lots = state.harvests || [];
+  const orders = state.orders || [];
+  const buyersById = Object.fromEntries((state.buyers || []).map((b) => [b.id, b]));
+
+  return `<div class="flex flex-col gap-5">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline/20 pb-3">
+      <h1 class="${state.lang === "en" ? "font-display" : "font-headline"} text-headline-md text-primary">${esc(tab === "orders" ? d.hoOrders : d.hoHarvests)}</h1>
+      <div role="tablist" class="inline-flex rounded-lg bg-surface-container p-1 border border-outline/30">
+        <button type="button" role="tab" aria-selected="${tab === "harvests"}" data-action="ho-tab" data-tab="harvests"
+          class="min-h-[48px] px-4 rounded-md font-label text-label-md ${tab === "harvests" ? "bg-primary text-on-primary" : "text-on-surface"}">
+          ${esc(d.hoHarvests)} (${lots.length})
+        </button>
+        <button type="button" role="tab" aria-selected="${tab === "orders"}" data-action="ho-tab" data-tab="orders"
+          class="min-h-[48px] px-4 rounded-md font-label text-label-md ${tab === "orders" ? "bg-primary text-on-primary" : "text-on-surface"}">
+          ${esc(d.hoOrders)} (${orders.length})
+        </button>
+      </div>
+    </div>
+
+    ${
+      tab === "harvests"
+        ? `<section class="flex flex-col gap-4">
+             ${
+               lots.length === 0
+                 ? `<div class="rounded-xl bg-surface-container p-6 text-center flex flex-col items-center gap-3">
+                      <p class="font-body text-body-md text-on-surface">${esc(d.emptyHeading)}</p>
+                      <button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.speakHarvest)}</button>
+                    </div>`
+                 : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      ${lots
+                        .map((lot) => {
+                          const risk = lot.freshness_risk || "uncertain";
+                          return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-3">
+                            <div class="flex items-start gap-3">
+                              <img src="${esc(flowerImage(lot.flower_type))}" alt="${esc(tFlower(state.lang, lot.flower_type))}" width="80" height="80" class="w-20 h-20 rounded-lg object-cover border border-outline/20 shrink-0">
+                              <div class="min-w-0 flex-1">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                  <h2 class="font-headline text-title-lg text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))}</h2>
+                                  <span class="px-2.5 py-0.5 rounded-full font-label text-label-sm ${riskBadgeClass(risk)}">${esc(tRisk(state.lang, risk))}</span>
+                                </div>
+                                <span class="font-label text-label-sm text-on-surface block mt-0.5">${esc(lot.district || "—")} • ${esc(tStorage(state.lang, lot.storage_condition))}</span>
+                                ${
+                                  lot.min_acceptable_price_per_kg !== undefined
+                                    ? `<span class="font-label text-label-sm text-on-surface-variant block tabular-nums">Min ${esc(fmtInr(lot.min_acceptable_price_per_kg))}/kg • Fallback ${esc(fmtInr(lot.fallback_net_per_kg))}/kg</span>`
+                                    : ""
+                                }
+                              </div>
+                            </div>
+                            <div class="grid grid-cols-3 gap-2 rounded-lg bg-surface p-3 text-center">
+                              <div><span class="font-label text-label-sm text-on-surface-variant block">${esc(d.confirmed)}</span><span class="font-label text-label-md font-semibold text-risk-low tabular-nums">${esc(fmtKg(lot.confirmed_sold_kg))}</span></div>
+                              <div><span class="font-label text-label-sm text-on-surface-variant block">${esc(d.available)}</span><span class="font-label text-label-md font-semibold text-primary tabular-nums">${esc(fmtKg(lot.available_kg))}</span></div>
+                              <div><span class="font-label text-label-sm text-on-surface-variant block">${esc(d.externalPending)}</span><span class="font-label text-label-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(lot.pending_external_offer_kg))}</span></div>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                              <button type="button" data-action="open-inspect" data-lot-id="${esc(lot.id)}" class="min-h-[48px] flex-1 px-4 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.inspectPhoto)}</button>
+                              <button type="button" data-action="propose-recovery-nav" data-lot-id="${esc(lot.id)}" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md">${esc(d.runRecovery)}</button>
+                            </div>
+                          </article>`;
+                        })
+                        .join("")}
+                    </div>
+                    <button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-4 rounded-md border border-outline/30 bg-surface-container text-on-surface font-label text-label-md self-start inline-flex items-center gap-1.5">
+                      ${icons.mic("w-4 h-4")}<span>${esc(d.addHarvest)}</span>
+                    </button>`
+             }
+           </section>`
+        : `<section class="flex flex-col gap-4">
+             ${
+               state.errors.orders
+                 ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high p-3 font-label text-label-sm">${esc(state.errors.orders)}</div>`
+                 : ""
+             }
+             ${
+               orders.length === 0
+                 ? `<div class="rounded-xl bg-surface-container p-6 text-center flex flex-col items-center gap-3">
+                      <p class="font-body text-body-md text-on-surface">${esc(d.noOrdersYet)}</p>
+                      <button type="button" data-action="nav" data-route="buyer" class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.openBuyerPortal)}</button>
+                    </div>`
+                 : orders
+                     .map((order) => {
+                       const buyer = buyersById[order.buyer_id];
+                       const isConfirmed = order.status === "platform_verified_confirmed";
+                       const confirming = state.confirmCancelOrderId === order.id;
+                       return `<article class="rounded-xl ${order.status === "cancelled" ? "bg-surface-container border-l-4 border-primary" : "bg-surface-container"} p-4 flex flex-col gap-2.5">
+                         <div class="flex flex-wrap items-center justify-between gap-2">
+                           <span class="font-label text-label-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(order.quantity_kg))} • ${esc(buyer ? buyer.name : order.buyer_id.slice(0, 8))}</span>
+                           <span class="px-2.5 py-0.5 rounded-full font-label text-label-sm ${orderBadgeClass(order.status)}">${esc(tOrderStatus(state.lang, order.status))}</span>
+                         </div>
+                         <p class="font-label text-label-sm text-on-surface tabular-nums">
+                           ${esc(fmtInr(order.unit_price))}/kg • Net ${esc(fmtInr(order.expected_net_inr))} • ${esc(fmtTime(order.created_at))}
+                         </p>
+                         ${
+                           isConfirmed
+                             ? confirming
+                               ? `<div class="rounded-lg bg-surface border border-risk-high p-3 flex flex-col gap-2">
+                                    <span class="font-label text-label-sm text-on-surface">${esc(d.cancelNote)}</span>
+                                    <div class="flex flex-wrap gap-2">
+                                      <button type="button" data-action="cancel-order" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
+                                        class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.confirmCancel)}</button>
+                                      <button type="button" data-action="cancel-order-abort" class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.keepOrder)}</button>
+                                    </div>
+                                  </div>`
+                               : `<button type="button" data-action="cancel-order-prompt" data-order-id="${esc(order.id)}"
+                                    class="min-h-[48px] px-4 rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm self-start">${esc(d.cancelOrder)}</button>`
+                             : ""
+                         }
+                       </article>`;
+                     })
+                     .join("")
+             }
+           </section>`
+    }
+  </div>`;
+}

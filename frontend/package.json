@@ -1,0 +1,14 @@
+{
+  "name": "bloomreserve-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "BloomReserve mobile-first HTML5 + Tailwind CSS + vanilla ES module frontend",
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/input.css -o ./dist/styles.css --minify",
+    "build": "node ./scripts/build.mjs",
+    "check:size": "node ./scripts/check-size.mjs"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}

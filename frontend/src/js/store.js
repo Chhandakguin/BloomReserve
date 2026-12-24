@@ -1,0 +1,155 @@
+/**
+ * Client-side preference & IndexedDB offline draft storage.
+ * SECURITY BOUNDARY: Never stores or trusts roles/workspace IDs as auth authority.
+ * Server-issued HttpOnly cookie + /api/sessions/me is always authoritative.
+ */
+
+const PREF_KEY = "bloomreserve_prefs_v1";
+const PROPOSAL_MAP_KEY = "bloomreserve_proposals_v1";
+const DB_NAME = "bloomreserve_offline_v1";
+const DB_VERSION = 1;
+const DRAFT_STORE = "harvest_drafts";
+
+export function loadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+    return {
+      lang: ["bn", "en", "hi", "sat"].includes(raw.lang) ? raw.lang : "bn",
+      speechLang: ["auto", "bn", "hi", "en", "mixed"].includes(raw.speechLang) ? raw.speechLang : "bn",
+      audioEnabled: raw.audioEnabled !== false,
+      onboarded: Boolean(raw.onboarded),
+    };
+  } catch {
+    return { lang: "bn", speechLang: "bn", audioEnabled: true, onboarded: false };
+  }
+}
+
+export function savePrefs(patch) {
+  const next = { ...loadPrefs(), ...patch };
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors in restricted browsers.
+  }
+  return next;
+}
+
+/** Remember server-returned proposal IDs per workspace & lot (no list endpoint exists). */
+export function saveProposalRef(workspaceId, lotId, proposalId, trace = null) {
+  if (!workspaceId || !lotId || !proposalId) return;
+  try {
+    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
+    all[workspaceId] = all[workspaceId] || {};
+    all[workspaceId][lotId] = { proposalId, trace, savedAt: new Date().toISOString() };
+    all[workspaceId]._latest = { lotId, proposalId, trace, savedAt: new Date().toISOString() };
+    sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function getProposalRef(workspaceId, lotId = null) {
+  if (!workspaceId) return null;
+  try {
+    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
+    const wsMap = all[workspaceId];
+    if (!wsMap) return null;
+    return lotId ? wsMap[lotId] || null : wsMap._latest || null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearWorkspaceProposals(workspaceId) {
+  if (!workspaceId) return;
+  try {
+    const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
+    delete all[workspaceId];
+    sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function openDraftDb() {
+  return new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(DRAFT_STORE)) {
+        db.createObjectStore(DRAFT_STORE, { keyPath: "client_request_id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+  });
+}
+
+export async function saveOfflineDraft(draft) {
+  const record = {
+    ...draft,
+    client_request_id: draft.client_request_id || crypto.randomUUID(),
+    saved_at: new Date().toISOString(),
+    sync_status: draft.sync_status || "local_draft_unconfirmed",
+  };
+  const db = await openDraftDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DRAFT_STORE, "readwrite");
+    tx.objectStore(DRAFT_STORE).put(record);
+    tx.oncomplete = () => {
+      db.close();
+      resolve(record);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error("Failed to save draft"));
+    };
+  });
+}
+
+export async function listOfflineDrafts() {
+  try {
+    const db = await openDraftDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(DRAFT_STORE, "readonly");
+      const req = tx.objectStore(DRAFT_STORE).getAll();
+      req.onsuccess = () => {
+        db.close();
+        const rows = Array.isArray(req.result) ? req.result : [];
+        rows.sort((a, b) => String(b.saved_at || "").localeCompare(String(a.saved_at || "")));
+        resolve(rows);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error || new Error("Failed to list drafts"));
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteOfflineDraft(clientRequestId) {
+  if (!clientRequestId) return;
+  try {
+    const db = await openDraftDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(DRAFT_STORE, "readwrite");
+      tx.objectStore(DRAFT_STORE).delete(clientRequestId);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || new Error("Failed to delete draft"));
+      };
+    });
+  } catch {
+    // Best-effort cleanup.
+  }
+}
