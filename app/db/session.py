@@ -12,11 +12,15 @@ from __future__ import annotations
 
 from collections.abc import Generator
 import re
+import sqlite3
+import threading
 from typing import Any
+import uuid
+import weakref
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import QueuePool
 
 from app.config import get_settings, normalize_database_url
 from app.db.base import Base
@@ -67,11 +71,34 @@ def create_db_engine(
 
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
+    anchor_conn: sqlite3.Connection | None = None
+    is_sqlite = _is_sqlite_url(url)
+    is_memory = is_sqlite and _is_sqlite_memory_url(url)
 
-    if _is_sqlite_url(url):
-        engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
-        if _is_sqlite_memory_url(url):
-            engine_kwargs["poolclass"] = StaticPool
+    if is_sqlite:
+        if is_memory:
+            # Give concurrent sessions independent connections to a named shared
+            # in-memory SQLite database instead of sharing one StaticPool connection.
+            mem_name = f"br_mem_{uuid.uuid4().hex}"
+            shared_uri = f"file:{mem_name}?mode=memory&cache=shared"
+
+            def _connect_shared_memory() -> sqlite3.Connection:
+                return sqlite3.connect(
+                    shared_uri,
+                    uri=True,
+                    check_same_thread=False,
+                    timeout=10.0,
+                )
+
+            anchor_conn = _connect_shared_memory()
+            engine_kwargs["creator"] = _connect_shared_memory
+            engine_kwargs["poolclass"] = QueuePool
+            if pool_size is not None:
+                engine_kwargs["pool_size"] = pool_size
+            if max_overflow is not None:
+                engine_kwargs["max_overflow"] = max_overflow
+        else:
+            engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
     else:
         engine_kwargs["pool_pre_ping"] = True
         # Disable psycopg v3 auto-prepared statements so both Session (:5432) and
@@ -82,11 +109,19 @@ def create_db_engine(
         if max_overflow is not None:
             engine_kwargs["max_overflow"] = max_overflow
 
-    engine = create_engine(url, **engine_kwargs)
+    engine = create_engine("sqlite://" if is_memory else url, **engine_kwargs)
     setattr(engine, "_bloomreserve_schema", target_schema)
 
-    if _is_sqlite_url(url):
-        is_memory = _is_sqlite_memory_url(url)
+    if is_sqlite:
+        if is_memory and anchor_conn is not None:
+            setattr(engine, "_bloomreserve_sqlite_shared_memory", True)
+            setattr(engine, "_bloomreserve_write_lock", threading.RLock())
+            setattr(engine, "_bloomreserve_anchor_conn", anchor_conn)
+            finalizer = weakref.finalize(engine, anchor_conn.close)
+
+            @event.listens_for(engine, "engine_disposed")
+            def _close_memory_anchor(_eng: Engine) -> None:
+                finalizer()
 
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:

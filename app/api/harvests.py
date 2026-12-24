@@ -9,13 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import raise_http_from_domain_error
-from app.api.schemas import HarvestCreateRequest, HarvestLotResponse
+from app.api.schemas import (
+    BuyerHarvestLotResponse,
+    HarvestCreateRequest,
+    HarvestLotResponse,
+)
 from app.auth.dependencies import (
     assert_workspace_access,
     get_current_session,
     require_farmer,
 )
-from app.auth.tokens import SessionContext
+from app.auth.tokens import SessionContext, SessionRole
 from app.db.models import HarvestLot
 from app.db.session import get_db
 from app.services.transactions import (
@@ -57,30 +61,38 @@ def create_harvest(
     return HarvestLotResponse.from_orm_lot(lot)
 
 
-@router.get("", response_model=list[HarvestLotResponse])
+def _serialize_lot_for_session(
+    lot: HarvestLot, session_ctx: SessionContext
+) -> HarvestLotResponse | BuyerHarvestLotResponse:
+    if session_ctx.role == SessionRole.BUYER:
+        return BuyerHarvestLotResponse.from_orm_lot(lot)
+    return HarvestLotResponse.from_orm_lot(lot)
+
+
+@router.get("", response_model=list[HarvestLotResponse | BuyerHarvestLotResponse])
 def list_harvests(
     session_ctx: SessionContext = Depends(get_current_session),
     db: Session = Depends(get_db),
-) -> list[HarvestLotResponse]:
+) -> list[HarvestLotResponse | BuyerHarvestLotResponse]:
     stmt = (
         select(HarvestLot)
         .where(HarvestLot.workspace_id == session_ctx.workspace_id)
         .order_by(HarvestLot.created_at.desc())
     )
     lots = db.scalars(stmt).all()
-    return [HarvestLotResponse.from_orm_lot(lot) for lot in lots]
+    return [_serialize_lot_for_session(lot, session_ctx) for lot in lots]
 
 
-@router.get("/{lot_id}", response_model=HarvestLotResponse)
+@router.get("/{lot_id}", response_model=HarvestLotResponse | BuyerHarvestLotResponse)
 def get_harvest(
     lot_id: uuid.UUID,
     session_ctx: SessionContext = Depends(get_current_session),
     db: Session = Depends(get_db),
-) -> HarvestLotResponse:
+) -> HarvestLotResponse | BuyerHarvestLotResponse:
     lot = db.get(HarvestLot, lot_id)
     if lot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Harvest lot not found"
         )
     assert_workspace_access(session_ctx, lot.workspace_id)
-    return HarvestLotResponse.from_orm_lot(lot)
+    return _serialize_lot_for_session(lot, session_ctx)

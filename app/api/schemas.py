@@ -7,7 +7,14 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 import uuid
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from app.db.models import (
     Buyer,
@@ -86,7 +93,9 @@ class HarvestCreateRequest(BaseModel):
     fallback_net_per_kg: InrDecimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
 
 
-class HarvestLotResponse(BaseModel):
+class BuyerHarvestLotResponse(BaseModel):
+    """Buyer-facing harvest lot representation that omits private farmer pricing."""
+
     id: uuid.UUID
     workspace_id: uuid.UUID
     client_request_id: uuid.UUID
@@ -101,11 +110,38 @@ class HarvestLotResponse(BaseModel):
     district: str | None
     lat: float | None
     lng: float | None
-    min_acceptable_price_per_kg: Decimal
-    fallback_net_per_kg: Decimal
     version: int
     created_at: datetime
     updated_at: datetime
+
+    @classmethod
+    def from_orm_lot(cls, lot: HarvestLot) -> BuyerHarvestLotResponse:
+        return cls(
+            id=lot.id,
+            workspace_id=lot.workspace_id,
+            client_request_id=lot.client_request_id,
+            flower_type=FlowerType(lot.flower_type),
+            total_kg=lot.total_kg,
+            available_kg=lot.available_kg,
+            reserved_kg=lot.reserved_kg,
+            confirmed_sold_kg=lot.confirmed_sold_kg,
+            pending_external_offer_kg=lot.pending_external_offer_kg,
+            harvested_at=lot.harvested_at,
+            storage_condition=StorageCondition(lot.storage_condition),
+            district=lot.district,
+            lat=lot.lat,
+            lng=lot.lng,
+            version=lot.version,
+            created_at=lot.created_at,
+            updated_at=lot.updated_at,
+        )
+
+
+class HarvestLotResponse(BuyerHarvestLotResponse):
+    """Farmer-facing harvest lot representation including private reserve and fallback pricing."""
+
+    min_acceptable_price_per_kg: Decimal
+    fallback_net_per_kg: Decimal
 
     @classmethod
     def from_orm_lot(cls, lot: HarvestLot) -> HarvestLotResponse:
@@ -162,6 +198,13 @@ class BuyerUpdateRequest(BaseModel):
     expires_at: datetime | None = None
     auto_match_authorized: bool | None = None
     is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_nulls(self) -> BuyerUpdateRequest:
+        for field_name in self.model_fields_set:
+            if getattr(self, field_name) is None:
+                raise ValueError(f"Field '{field_name}' cannot be null")
+        return self
 
 
 class BuyerResponse(BaseModel):
@@ -331,7 +374,7 @@ class RecoveryProposalResponse(BaseModel):
 
 class OrderCancelResponse(BaseModel):
     order: OrderResponse
-    harvest_lot: HarvestLotResponse
+    harvest_lot: HarvestLotResponse | BuyerHarvestLotResponse
     recovery_proposal_id: uuid.UUID
     recovery_proposal: RecoveryProposalResponse | None = None
 

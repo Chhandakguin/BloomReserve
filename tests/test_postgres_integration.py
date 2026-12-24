@@ -52,6 +52,7 @@ from app.db.session import create_db_engine, create_session_factory, init_db
 from app.main import create_app
 from app.services.transactions import (
     ConflictOperationError,
+    ValidationOperationError,
     approve_recovery_proposal,
     cancel_order_and_propose_recovery,
     create_buyer_record,
@@ -1033,3 +1034,131 @@ def test_pg_stale_proposals_rollback_and_external_offer_conservation(
         assert (
             orders_by_buyer[external_b.id] == OrderStatus.OFFER_PENDING_REPLY.value
         )
+
+
+def test_pg_replay_mismatch_null_patch_and_post_lock_expiry(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    """Live PostgreSQL regression for replay input comparison, null PATCH guard,
+    and post-lock `SELECT ... FOR UPDATE` expiry revalidation.
+    """
+    import time
+    from app.db.locks import atomic_write_transaction, for_update_query
+
+    with pg_session_factory() as db:
+        ws = Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value)
+        db.add(ws)
+        db.commit()
+        ws_id = ws.id
+
+    farmer_ctx, buyer_ctx = _make_contexts(ws_id)
+
+    # 1. Idempotent replay rejects changed district/lat/lng/harvested_at on PostgreSQL
+    req_id = uuid.uuid4()
+    t1 = datetime(2026, 12, 24, 6, 30, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 24, 7, 30, 0, tzinfo=timezone.utc)
+    with pg_session_factory() as db:
+        lot, created = create_harvest_lot_idempotent(
+            db,
+            farmer_ctx,
+            client_request_id=req_id,
+            flower_type=FlowerType.MARIGOLD,
+            total_kg=Decimal("50.000"),
+            storage_condition=StorageCondition.AMBIENT,
+            harvested_at=t1,
+            district="Purba Medinipur",
+            lat=22.4,
+            lng=87.74,
+            min_acceptable_price_per_kg=Decimal("40.00"),
+            fallback_net_per_kg=Decimal("15.00"),
+        )
+        assert created is True
+        lot_id = lot.id
+
+        for bad_kwargs in (
+            {"district": "Howrah"},
+            {"lat": 22.6},
+            {"lng": 88.3},
+            {"harvested_at": t2},
+        ):
+            params = {
+                "client_request_id": req_id,
+                "flower_type": FlowerType.MARIGOLD,
+                "total_kg": Decimal("50.000"),
+                "storage_condition": StorageCondition.AMBIENT,
+                "harvested_at": t1,
+                "district": "Purba Medinipur",
+                "lat": 22.4,
+                "lng": 87.74,
+                "min_acceptable_price_per_kg": Decimal("40.00"),
+                "fallback_net_per_kg": Decimal("15.00"),
+            }
+            params.update(bad_kwargs)
+            with pytest.raises(ConflictOperationError):
+                create_harvest_lot_idempotent(db, farmer_ctx, **params)  # type: ignore[arg-type]
+
+        # 2. Explicit null in buyer update raises ValidationOperationError (422, not 500)
+        exp_soon = utcnow() + timedelta(seconds=1.5)
+        buyer = create_buyer_record(
+            db,
+            buyer_ctx,
+            name="PG Post-Lock Expiry Buyer",
+            buyer_type=BuyerType.STANDING_PLATFORM,
+            flower_type=FlowerType.MARIGOLD,
+            price_per_kg=Decimal("65.00"),
+            variable_cost_per_kg=Decimal("2.00"),
+            fixed_trip_cost=Decimal("40.00"),
+            max_capacity_kg=Decimal("30.000"),
+            remaining_capacity_kg=Decimal("30.000"),
+            deadline_at=_future_dt(4),
+            expires_at=exp_soon,
+            auto_match_authorized=True,
+        )
+        buyer_id = buyer.id
+        with pytest.raises(ValidationOperationError):
+            update_buyer_record(
+                db, buyer_ctx, buyer_id, updates={"remaining_capacity_kg": None}
+            )
+
+    # 3. Post-lock expiry under live PostgreSQL `SELECT ... FOR UPDATE` contention:
+    # Holder locks `HarvestLot` past `buyer.expires_at`; order worker enters BEFORE expiry,
+    # blocks on `FOR UPDATE`, then rejects with `buyer_demand_expired` after acquiring lock!
+    lock_held = threading.Event()
+    worker_started = threading.Event()
+
+    def _pg_hold_lot_lock() -> None:
+        with pg_session_factory() as hold_db:
+            with atomic_write_transaction(hold_db):
+                hold_db.scalars(
+                    for_update_query(
+                        select(HarvestLot).where(HarvestLot.id == lot_id), hold_db
+                    )
+                ).first()
+                lock_held.set()
+                worker_started.wait(timeout=10.0)
+                while utcnow() <= exp_soon + timedelta(milliseconds=200):
+                    time.sleep(0.1)
+
+    def _pg_place_before_expiry() -> list[str]:
+        lock_held.wait(timeout=10.0)
+        worker_started.set()
+        with pg_session_factory() as worker_db:
+            try:
+                place_buyer_order(
+                    worker_db,
+                    buyer_ctx,
+                    harvest_lot_id=lot_id,
+                    buyer_id=buyer_id,
+                    quantity_kg=Decimal("20.000"),
+                )
+                return ["unexpected_success"]
+            except ConflictOperationError as exc:
+                return exc.reasons
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fh = pool.submit(_pg_hold_lot_lock)
+        fo = pool.submit(_pg_place_before_expiry)
+        fh.result()
+        reasons = fo.result()
+
+    assert "buyer_demand_expired" in reasons

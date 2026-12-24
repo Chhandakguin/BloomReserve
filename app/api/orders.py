@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.api.errors import raise_http_from_domain_error
 from app.api.schemas import (
+    BuyerHarvestLotResponse,
     HarvestLotResponse,
     OrderCancelResponse,
     OrderCreateRequest,
@@ -99,9 +100,15 @@ def cancel_order(
         else None
     )
 
+    visible_lot: HarvestLotResponse | BuyerHarvestLotResponse = (
+        BuyerHarvestLotResponse.from_orm_lot(lot)
+        if session_ctx.role == SessionRole.BUYER
+        else HarvestLotResponse.from_orm_lot(lot)
+    )
+
     return OrderCancelResponse(
         order=OrderResponse.from_orm_order(order),
-        harvest_lot=HarvestLotResponse.from_orm_lot(lot),
+        harvest_lot=visible_lot,
         recovery_proposal_id=proposal.id,
         recovery_proposal=visible_proposal,
     )

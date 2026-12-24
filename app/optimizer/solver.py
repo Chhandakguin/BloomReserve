@@ -4,7 +4,10 @@ Solves the exact subset & split-lot recovery objective from TECHNICAL_SPEC.md Se
 
     max [ sum_{i in S} q_i * (p_i - c_i) - sum_{i in S} F_i + q_rem * v_fallback ]
 
-Paisa Settlement & Ledger Rounding Rules (INR 0.01, ROUND_HALF_UP):
+Paisa Settlement & Exact-Net Ranking Rules (INR 0.01, ROUND_HALF_UP):
+- Feasible plans are ranked by exact unrounded net FIRST (matching the locked objective),
+  with settled paisa net as secondary tie-breaker:
+      exact_total_net_inr = sum_{i in S} (q_i * (p_i - c_i) - F_i) + q_rem * v_fallback
 - Each allocation settles at 2-decimal paisa precision:
       net_inr_i = round_0.01(q_i * (p_i - c_i) - F_i)
 - Per-destination fallback opportunity settles at:
@@ -52,7 +55,6 @@ _ZERO = Decimal("0")
 _ZERO_INR = Decimal("0.00")
 _KG_QUANTUM = Decimal("0.001")
 _INR_QUANTUM = Decimal("0.01")
-_HALF_PAISA = Decimal("0.005")
 _RATE_QUANTUM = Decimal("0.000001")
 DEFAULT_MAX_ELIGIBLE_BUYERS = 15
 
@@ -302,11 +304,12 @@ class OptimizationResult:
             "harvest_lot_id": str(self.harvest_lot_id),
             "flower_type": self.flower_type.value,
             "objective_formula": (
-                "max [ sum_i round_0.01(q_i * (p_i - c_i) - F_i) + round_0.01(q_rem * v_fallback) ]"
+                "max [ sum_i q_i * (p_i - c_i) - sum_i y_i * F_i + q_rem * v_fallback ]"
             ),
             "settlement_rule": (
-                "Each allocation net_inr and residual fallback_net_inr is settled to 0.01 INR "
-                "(ROUND_HALF_UP); total_net_inr = sum(net_inr_i) + fallback_net_inr. "
+                "Feasible plans are ranked by exact unrounded net first; each allocation "
+                "net_inr and residual fallback_net_inr is settled to 0.01 INR (ROUND_HALF_UP) "
+                "with additive ledger conservation total_net_inr = sum(net_inr_i) + fallback_net_inr. "
                 "Requires >= 0.01 INR realizable gain over baseline and per destination."
             ),
             "inputs": {
@@ -655,10 +658,10 @@ def optimize_split_lot(
         sorted(range(n_elig), key=lambda i: -eligible[i].max_rate_per_kg)
     )
 
-    # Track best valid paisa-settled plan.
-    # Optimization order:
-    # 1. Higher settled `total_net_inr` (additive paisa ledger)
-    # 2. Higher unrounded `exact_total_net_inr`
+    # Track best valid plan.
+    # Optimization order (strictly aligned with TECHNICAL_SPEC.md Section 3.C):
+    # 1. Higher exact unrounded `exact_total_net_inr` (locked objective)
+    # 2. Higher settled `total_net_inr` (additive paisa ledger tie-breaker)
     # 3. Higher `allocated_kg`
     # 4. Fewer trips (`-len(selection)`)
     # 5. Lexicographically SMALLEST `buyer_id_str` tuple (canonical first-visited order)
@@ -707,34 +710,23 @@ def optimize_split_lot(
         if idx >= n_elig or remaining_q <= _ZERO:
             return
 
-        # Step A: Cheap O(1) lossless upper bound on settled total_net_inr.
+        # Step A: Cheap O(1) lossless upper bound on exact_total_net_inr.
         rem_fb_exact = remaining_q * v_fallback
         cheap_extra_ub = remaining_q * eligible[idx].unit_gain
         if suffix_exact_gain[idx] < cheap_extra_ub:
             cheap_extra_ub = suffix_exact_gain[idx]
 
-        rounding_cushion = Decimal(n_elig - idx + 1) * _HALF_PAISA
-        cheap_settled_ub = (
-            current_settled_alloc_net + rem_fb_exact + cheap_extra_ub + rounding_cushion
-        )
-        if cheap_settled_ub <= settled_baseline:
+        cheap_exact_ub = current_exact_alloc_net + rem_fb_exact + cheap_extra_ub
+        if cheap_exact_ub <= exact_baseline:
             return
-        if best_has_solution and cheap_settled_ub < best_settled_total:
+        if best_has_solution and cheap_exact_ub < best_exact_total:
             return
 
-        # Step B: Tight fixed-cost-aware fractional knapsack bound.
+        # Step B: Tight fixed-cost-aware fractional knapsack bound on exact_total_net_inr.
         if best_has_solution and (n_elig - idx) >= 2:
             fk_extra_ub = _fractional_knapsack_exact_gain_ub(idx, remaining_q)
-            fk_settled_ub = (
-                current_settled_alloc_net + rem_fb_exact + fk_extra_ub + rounding_cushion
-            )
-            if fk_settled_ub < best_settled_total:
-                return
-            if (
-                fk_settled_ub == best_settled_total
-                and (current_exact_alloc_net + rem_fb_exact + fk_extra_ub)
-                < best_exact_total
-            ):
+            fk_exact_ub = current_exact_alloc_net + rem_fb_exact + fk_extra_ub
+            if fk_exact_ub < best_exact_total:
                 return
 
         eb = eligible[idx]
@@ -743,8 +735,8 @@ def optimize_split_lot(
         # If any buyer `prev` excluded since the last included buyer has identical capacity,
         # higher-or-equal unit margin, and lower-or-equal fixed cost (with strictly better
         # economics OR identical economics + smaller buyer_id_str), then replacing `eb` with
-        # `prev` preserves every allocation quantity in the entire subset while strictly
-        # improving the canonical optimization tuple (settled_total, exact_total, ..., -buyer_ids).
+        # `prev` preserves every allocation quantity and feasibility while strictly improving
+        # the canonical optimization tuple (exact_total, settled_total, ..., -buyer_ids).
         can_include = True
         for prev in excluded_since_include:
             if (
@@ -795,19 +787,19 @@ def optimize_split_lot(
 
                 current_selection.append((eb, q_i, dest_exact_net, dest_settled_net))
 
-                # Step 5: Must strictly beat pure fallback baseline in BOTH settled INR and exact INR.
+                # Step 5: Must strictly beat pure fallback baseline in BOTH exact INR and settled INR.
                 if (
                     cand_settled_total > settled_baseline
                     and cand_settled_total > _ZERO_INR
                     and cand_exact_total > exact_baseline
                 ):
                     is_better = False
-                    if not best_has_solution or cand_settled_total > best_settled_total:
+                    if not best_has_solution or cand_exact_total > best_exact_total:
                         is_better = True
-                    elif cand_settled_total == best_settled_total:
-                        if cand_exact_total > best_exact_total:
+                    elif cand_exact_total == best_exact_total:
+                        if cand_settled_total > best_settled_total:
                             is_better = True
-                        elif cand_exact_total == best_exact_total:
+                        elif cand_settled_total == best_settled_total:
                             cand_neg_trips = -len(current_selection)
                             if new_allocated > best_allocated_kg:
                                 is_better = True

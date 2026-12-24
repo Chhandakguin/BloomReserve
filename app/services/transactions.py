@@ -281,12 +281,20 @@ def create_harvest_lot_idempotent(
             raise ConflictOperationError(
                 "client_request_id conflicts with an existing request"
             )
+        harvested_at_mismatch = (
+            harvested_at is not None
+            and _normalize_utc(existing.harvested_at) != _normalize_utc(harvested_at)
+        )
         if (
             existing.flower_type != flower_type.value
             or existing.total_kg != total_kg
             or existing.storage_condition != storage_condition.value
             or existing.min_acceptable_price_per_kg != min_acceptable_price_per_kg
             or existing.fallback_net_per_kg != fallback_net_per_kg
+            or existing.district != district
+            or existing.lat != lat
+            or existing.lng != lng
+            or harvested_at_mismatch
         ):
             raise ConflictOperationError(
                 "client_request_id already exists with different harvest parameters"
@@ -415,6 +423,20 @@ def create_buyer_record(
         return buyer
 
 
+_NON_NULLABLE_BUYER_UPDATE_FIELDS = frozenset(
+    {
+        "price_per_kg",
+        "variable_cost_per_kg",
+        "fixed_trip_cost",
+        "remaining_capacity_kg",
+        "deadline_at",
+        "expires_at",
+        "auto_match_authorized",
+        "is_active",
+    }
+)
+
+
 def update_buyer_record(
     db: Session,
     session_ctx: SessionContext,
@@ -424,7 +446,9 @@ def update_buyer_record(
     now: datetime | None = None,
 ) -> Buyer:
     """Atomically update a buyer record under lock and increment `buyer.version`."""
-    eff_now = utcnow() if now is None else _normalize_utc(now)
+    for field_name, val in updates.items():
+        if field_name in _NON_NULLABLE_BUYER_UPDATE_FIELDS and val is None:
+            raise ValidationOperationError(f"Field '{field_name}' cannot be null")
 
     with atomic_write_transaction(db):
         stmt = for_update_query(select(Buyer).where(Buyer.id == buyer_id), db)
@@ -444,6 +468,8 @@ def update_buyer_record(
 
         if not updates:
             return buyer
+
+        eff_now = utcnow() if now is None else _normalize_utc(now)
 
         for field_name, val in updates.items():
             if field_name in {"expires_at", "deadline_at"} and val is not None:
@@ -480,8 +506,6 @@ def place_buyer_order(
     if quantity_kg <= _ZERO_KG:
         raise ValidationOperationError("quantity_kg must be strictly positive")
 
-    eff_now = utcnow() if now is None else _normalize_utc(now)
-
     with atomic_write_transaction(db):
         # Global lock order: HarvestLot -> Buyer
         lot = db.scalars(
@@ -497,6 +521,9 @@ def place_buyer_order(
         if buyer is None:
             raise NotFoundOperationError("Buyer not found")
         _assert_workspace(session_ctx, buyer.workspace_id)
+
+        # Sample validation timestamp strictly AFTER acquiring all required row locks.
+        eff_now = utcnow() if now is None else _normalize_utc(now)
 
         if buyer.buyer_type != BuyerType.STANDING_PLATFORM.value:
             raise ForbiddenOperationError(
@@ -597,8 +624,6 @@ def cancel_order_and_propose_recovery(
     before_commit_hook: Callable[[], None] | None = None,
 ) -> tuple[Order, HarvestLot, RecoveryProposal, OptimizationResult | None]:
     """Atomically cancel an order, restore inventory, and generate a recovery proposal (BR05, BR06, BR11)."""
-    eff_now = utcnow() if now is None else _normalize_utc(now)
-
     with atomic_write_transaction(db):
         # Global lock order: Order -> HarvestLot -> Buyer (sorted by Buyer.id)
         order = db.scalars(
@@ -626,6 +651,8 @@ def cancel_order_and_propose_recovery(
                 )
             ).all()
         )
+        # Sample timestamp strictly AFTER acquiring all required row locks.
+        eff_now = utcnow() if now is None else _normalize_utc(now)
         buyers_by_id = {b.id: b for b in workspace_buyers}
         order_buyer = buyers_by_id.get(order.buyer_id)
         if order_buyer is None:
@@ -709,7 +736,6 @@ def propose_recovery_for_lot(
 ) -> tuple[RecoveryProposal, OptimizationResult]:
     """Generate and persist a recovery proposal for a harvest lot under lock (BR06, BR09)."""
     _assert_role(session_ctx, SessionRole.FARMER)
-    eff_now = utcnow() if now is None else _normalize_utc(now)
 
     with atomic_write_transaction(db):
         lot = db.scalars(
@@ -731,6 +757,7 @@ def propose_recovery_for_lot(
                 )
             ).all()
         )
+        eff_now = utcnow() if now is None else _normalize_utc(now)
         excluded_ids = _cancelled_standing_buyer_ids_for_lot(db, lot.workspace_id, lot.id)
 
         proposal, opt = _create_proposal_record(
@@ -809,7 +836,6 @@ def approve_recovery_proposal(
       vs `offer_pending_reply`), and mark `proposal.status = 'approved_executed'`.
     """
     _assert_role(session_ctx, SessionRole.FARMER)
-    eff_now = utcnow() if now is None else _normalize_utc(now)
 
     stale_reasons: list[str] = []
 
@@ -842,9 +868,6 @@ def approve_recovery_proposal(
         allocations = proposal.allocations_json or []
         if not allocations:
             stale_reasons.append("empty_allocations")
-
-        if _normalize_utc(proposal.expires_at) <= eff_now:
-            stale_reasons.append("proposal_expired")
 
         parsed_items: list[
             tuple[uuid.UUID, str, Decimal, Decimal, Decimal, Decimal, Decimal, int, int]
@@ -890,6 +913,12 @@ def approve_recovery_proposal(
                 ).all()
             )
             buyers_by_id = {b.id: b for b in locked_buyers}
+
+        # Sample validation timestamp strictly AFTER acquiring all required row locks.
+        eff_now = utcnow() if now is None else _normalize_utc(now)
+
+        if _normalize_utc(proposal.expires_at) <= eff_now:
+            stale_reasons.append("proposal_expired")
 
         cancelled_standing_ids = (
             _cancelled_standing_buyer_ids_for_lot(db, proposal.workspace_id, lot.id)

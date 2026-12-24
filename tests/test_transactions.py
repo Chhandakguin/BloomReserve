@@ -1411,3 +1411,364 @@ def test_concurrent_idempotent_harvest_and_approve_vs_reject_races() -> None:
                     assert l_chk.confirmed_sold_kg == Decimal("0.000")
         finally:
             engine.dispose()
+
+
+def test_buyer_facing_responses_redact_private_farmer_pricing(
+    client: TestClient,
+) -> None:
+    """Regression (Defect 1): Buyer-role GET /api/harvests, GET /api/harvests/{id},
+    and POST /api/orders/{id}/cancel must omit `min_acceptable_price_per_kg` and
+    `fallback_net_per_kg`, while farmer-role responses still include them.
+    """
+    _ws, farmer_hdr, buyer_hdr = _setup_demo_tokens(client)
+
+    lot = client.post(
+        "/api/harvests",
+        json={
+            "client_request_id": str(uuid.uuid4()),
+            "flower_type": "marigold",
+            "total_kg": "50.000",
+            "storage_condition": "ambient",
+            "min_acceptable_price_per_kg": "40.00",
+            "fallback_net_per_kg": "15.00",
+        },
+        headers=farmer_hdr,
+    ).json()
+    assert lot["min_acceptable_price_per_kg"] == "40.00"
+    assert lot["fallback_net_per_kg"] == "15.00"
+
+    # 1. GET /api/harvests (list)
+    buyer_list = client.get("/api/harvests", headers=buyer_hdr)
+    assert buyer_list.status_code == 200
+    assert len(buyer_list.json()) == 1
+    assert "min_acceptable_price_per_kg" not in buyer_list.json()[0]
+    assert "fallback_net_per_kg" not in buyer_list.json()[0]
+
+    farmer_list = client.get("/api/harvests", headers=farmer_hdr)
+    assert farmer_list.status_code == 200
+    assert farmer_list.json()[0]["min_acceptable_price_per_kg"] == "40.00"
+    assert farmer_list.json()[0]["fallback_net_per_kg"] == "15.00"
+
+    # 2. GET /api/harvests/{lot_id}
+    buyer_detail = client.get(f"/api/harvests/{lot['id']}", headers=buyer_hdr)
+    assert buyer_detail.status_code == 200
+    assert "min_acceptable_price_per_kg" not in buyer_detail.json()
+    assert "fallback_net_per_kg" not in buyer_detail.json()
+
+    farmer_detail = client.get(f"/api/harvests/{lot['id']}", headers=farmer_hdr)
+    assert farmer_detail.status_code == 200
+    assert farmer_detail.json()["min_acceptable_price_per_kg"] == "40.00"
+    assert farmer_detail.json()["fallback_net_per_kg"] == "15.00"
+
+    # 3. POST /api/orders/{id}/cancel
+    buyer = client.post(
+        "/api/buyers",
+        json={
+            "name": "Buyer Redaction Test",
+            "buyer_type": "standing_platform",
+            "flower_type": "marigold",
+            "price_per_kg": "65.00",
+            "variable_cost_per_kg": "2.00",
+            "fixed_trip_cost": "50.00",
+            "max_capacity_kg": "30.000",
+            "deadline_at": _future_iso(6),
+            "expires_at": _future_iso(3),
+            "auto_match_authorized": True,
+        },
+        headers=buyer_hdr,
+    ).json()
+    order = client.post(
+        "/api/orders",
+        json={
+            "harvest_lot_id": lot["id"],
+            "buyer_id": buyer["id"],
+            "quantity_kg": "20.000",
+        },
+        headers=buyer_hdr,
+    ).json()
+
+    cancel_resp = client.post(
+        f"/api/orders/{order['id']}/cancel", headers=buyer_hdr
+    )
+    assert cancel_resp.status_code == 200
+    cancel_lot = cancel_resp.json()["harvest_lot"]
+    assert "min_acceptable_price_per_kg" not in cancel_lot
+    assert "fallback_net_per_kg" not in cancel_lot
+    assert cancel_resp.json()["recovery_proposal"] is None
+
+
+def test_harvest_replay_rejects_changed_district_coords_and_harvested_at(
+    client: TestClient,
+) -> None:
+    """Regression (Defect 5): Reusing `client_request_id` with changed `district`,
+    `lat`, `lng`, or explicit `harvested_at` must return 409 Conflict.
+    """
+    _ws, farmer_hdr, _buyer_hdr = _setup_demo_tokens(client)
+
+    req_id = str(uuid.uuid4())
+    t1 = datetime(2026, 12, 24, 6, 30, 0, tzinfo=timezone.utc).isoformat()
+    t2 = datetime(2026, 12, 24, 7, 30, 0, tzinfo=timezone.utc).isoformat()
+    base_payload = {
+        "client_request_id": req_id,
+        "flower_type": "marigold",
+        "total_kg": "50.000",
+        "storage_condition": "ambient",
+        "harvested_at": t1,
+        "district": "Purba Medinipur",
+        "lat": 22.4,
+        "lng": 87.74,
+        "min_acceptable_price_per_kg": "40.00",
+        "fallback_net_per_kg": "15.00",
+    }
+
+    r1 = client.post("/api/harvests", json=base_payload, headers=farmer_hdr)
+    assert r1.status_code == 201
+
+    # Exact replay (including same district/lat/lng/harvested_at) returns 200
+    r_same = client.post("/api/harvests", json=base_payload, headers=farmer_hdr)
+    assert r_same.status_code == 200
+    assert r_same.json()["id"] == r1.json()["id"]
+
+    # Replay omitting optional harvested_at when all other fields match returns 200
+    no_ts_payload = {k: v for k, v in base_payload.items() if k != "harvested_at"}
+    r_no_ts = client.post("/api/harvests", json=no_ts_payload, headers=farmer_hdr)
+    assert r_no_ts.status_code == 200
+
+    # Any changed client-supplied field MUST return 409 Conflict
+    for override in (
+        {"district": "Howrah"},
+        {"district": None},
+        {"lat": 22.58},
+        {"lat": None},
+        {"lng": 88.31},
+        {"lng": None},
+        {"harvested_at": t2},
+    ):
+        resp = client.post(
+            "/api/harvests",
+            json={**base_payload, **override},
+            headers=farmer_hdr,
+        )
+        assert resp.status_code == 409, f"Expected 409 for override {override}, got {resp.status_code}"
+
+
+@pytest.mark.parametrize(
+    "null_field",
+    [
+        "price_per_kg",
+        "variable_cost_per_kg",
+        "fixed_trip_cost",
+        "remaining_capacity_kg",
+        "deadline_at",
+        "expires_at",
+        "auto_match_authorized",
+        "is_active",
+    ],
+)
+def test_buyer_patch_rejects_explicit_null_with_422(
+    client: TestClient, null_field: str
+) -> None:
+    """Regression (Defect 6): Explicit null for any non-nullable Buyer PATCH field
+    must return 422 (never 500), while omitted fields continue to succeed.
+    """
+    _ws, _farmer_hdr, buyer_hdr = _setup_demo_tokens(client)
+
+    buyer = client.post(
+        "/api/buyers",
+        json={
+            "name": "Null Patch Guard Buyer",
+            "buyer_type": "standing_platform",
+            "flower_type": "marigold",
+            "price_per_kg": "65.00",
+            "variable_cost_per_kg": "2.00",
+            "fixed_trip_cost": "50.00",
+            "max_capacity_kg": "40.000",
+            "deadline_at": _future_iso(6),
+            "expires_at": _future_iso(3),
+            "auto_match_authorized": True,
+        },
+        headers=buyer_hdr,
+    ).json()
+
+    resp = client.patch(
+        f"/api/buyers/{buyer['id']}",
+        json={null_field: None},
+        headers=buyer_hdr,
+    )
+    assert resp.status_code == 422
+
+    # Valid partial PATCH with omitted fields still returns 200
+    ok_resp = client.patch(
+        f"/api/buyers/{buyer['id']}",
+        json={"price_per_kg": "64.00"},
+        headers=buyer_hdr,
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["price_per_kg"] == "64.00"
+
+
+def test_expiry_is_revalidated_after_waiting_for_write_lock() -> None:
+    """Regression (Defect 2): Requests entering before expiry that wait on a write lock
+    until after expiry must reject expired buyer demand / expired proposals using post-lock time.
+    """
+    import time
+    from app.db.locks import atomic_write_transaction
+
+    cache_dir = Path(".pytest_cache")
+    cache_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as temp_dir:
+        db_path = Path(temp_dir) / "lock_expiry_phase1_5.db"
+        engine = create_db_engine(f"sqlite:///{db_path.as_posix()}")
+        init_db(engine)
+        sf = create_session_factory(engine)
+        try:
+            now = utcnow()
+            with sf() as db:
+                ws = Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value)
+                db.add(ws)
+                db.commit()
+                ws_id = ws.id
+
+            f_ctx = SessionContext(
+                workspace_id=ws_id,
+                role=SessionRole.FARMER,
+                mode=WorkspaceMode.DEMO_ISOLATED,
+                issued_at=now,
+                expires_at=now + timedelta(hours=2),
+                token_id="exp-f",
+            )
+            b_ctx = SessionContext(
+                workspace_id=ws_id,
+                role=SessionRole.BUYER,
+                mode=WorkspaceMode.DEMO_ISOLATED,
+                issued_at=now,
+                expires_at=now + timedelta(hours=2),
+                token_id="exp-b",
+            )
+
+            # Part A: Order placement waits for write lock past buyer.expires_at
+            with sf() as db:
+                lot, _ = create_harvest_lot_idempotent(
+                    db,
+                    f_ctx,
+                    client_request_id=uuid.uuid4(),
+                    flower_type=FlowerType.MARIGOLD,
+                    total_kg=Decimal("50.000"),
+                    min_acceptable_price_per_kg=Decimal("35.00"),
+                    fallback_net_per_kg=Decimal("10.00"),
+                )
+                exp_soon = utcnow() + timedelta(milliseconds=250)
+                buyer = create_buyer_record(
+                    db,
+                    b_ctx,
+                    name="Expiring Lock-Wait Buyer",
+                    buyer_type=BuyerType.STANDING_PLATFORM,
+                    flower_type=FlowerType.MARIGOLD,
+                    price_per_kg=Decimal("65.00"),
+                    variable_cost_per_kg=Decimal("2.00"),
+                    fixed_trip_cost=Decimal("40.00"),
+                    max_capacity_kg=Decimal("30.000"),
+                    remaining_capacity_kg=Decimal("30.000"),
+                    deadline_at=_future_dt(4),
+                    expires_at=exp_soon,
+                    auto_match_authorized=True,
+                )
+                lot_id, buyer_id = lot.id, buyer.id
+
+            lock_acquired = threading.Event()
+            order_started = threading.Event()
+
+            def _hold_write_lock() -> None:
+                with sf() as holder_db:
+                    with atomic_write_transaction(holder_db):
+                        lock_acquired.set()
+                        order_started.wait(timeout=2.0)
+                        # Hold lock past exp_soon (250ms -> sleep 400ms)
+                        time.sleep(0.40)
+
+            def _try_order_before_expiry() -> list[str]:
+                lock_acquired.wait(timeout=2.0)
+                # Confirm we enter place_buyer_order BEFORE exp_soon
+                assert utcnow() < exp_soon
+                order_started.set()
+                with sf() as worker_db:
+                    try:
+                        place_buyer_order(
+                            worker_db,
+                            b_ctx,
+                            harvest_lot_id=lot_id,
+                            buyer_id=buyer_id,
+                            quantity_kg=Decimal("20.000"),
+                        )
+                        return ["unexpected_success"]
+                    except ConflictOperationError as exc:
+                        return exc.reasons
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_hold = pool.submit(_hold_write_lock)
+                f_ord = pool.submit(_try_order_before_expiry)
+                f_hold.result()
+                order_reasons = f_ord.result()
+
+            assert "buyer_demand_expired" in order_reasons
+
+            # Part B: Proposal approval waits for write lock past proposal.expires_at
+            with sf() as db:
+                b2 = create_buyer_record(
+                    db,
+                    b_ctx,
+                    name="Long-lived Buyer For Expiring Proposal",
+                    buyer_type=BuyerType.STANDING_PLATFORM,
+                    flower_type=FlowerType.MARIGOLD,
+                    price_per_kg=Decimal("65.00"),
+                    variable_cost_per_kg=Decimal("2.00"),
+                    fixed_trip_cost=Decimal("40.00"),
+                    max_capacity_kg=Decimal("30.000"),
+                    remaining_capacity_kg=Decimal("30.000"),
+                    deadline_at=_future_dt(4),
+                    expires_at=_future_dt(2),
+                    auto_match_authorized=True,
+                )
+                prop, _ = propose_recovery_for_lot(db, f_ctx, harvest_lot_id=lot_id)
+                prop_exp_soon = utcnow() + timedelta(milliseconds=250)
+                orm_prop = db.get(RecoveryProposal, prop.id)
+                assert orm_prop is not None and b2.id is not None
+                orm_prop.expires_at = prop_exp_soon
+                db.commit()
+                prop_id = prop.id
+
+            lock_acquired2 = threading.Event()
+            approve_started = threading.Event()
+
+            def _hold_write_lock_2() -> None:
+                with sf() as holder_db:
+                    with atomic_write_transaction(holder_db):
+                        lock_acquired2.set()
+                        approve_started.wait(timeout=2.0)
+                        time.sleep(0.40)
+
+            def _try_approve_before_expiry() -> tuple[str | None, list[str]]:
+                lock_acquired2.wait(timeout=2.0)
+                assert utcnow() < prop_exp_soon
+                approve_started.set()
+                with sf() as worker_db:
+                    try:
+                        approve_recovery_proposal(
+                            worker_db,
+                            f_ctx,
+                            proposal_id=prop_id,
+                        )
+                        return ("unexpected_success", [])
+                    except ConflictOperationError as exc:
+                        return (exc.proposal_status, exc.reasons)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_hold2 = pool.submit(_hold_write_lock_2)
+                f_app = pool.submit(_try_approve_before_expiry)
+                f_hold2.result()
+                prop_status, prop_reasons = f_app.result()
+
+            assert prop_status == RecoveryProposalStatus.STALE_REJECTED.value
+            assert "proposal_expired" in prop_reasons
+        finally:
+            engine.dispose()

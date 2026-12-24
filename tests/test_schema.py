@@ -749,3 +749,57 @@ def test_workspace_mode_constraint_enforced(db_session: Session) -> None:
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
+
+
+def test_overlapping_in_memory_sqlite_sessions_preserve_committed_writes() -> None:
+    """Regression: Overlapping sessions on an in-memory SQLite engine must use
+    independent connections so closing Session B never rolls back Session A's commit.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    from app.db.locks import atomic_write_transaction
+    from app.db.session import create_session_factory
+
+    engine = create_db_engine("sqlite:///:memory:")
+    init_db(engine)
+    session_factory = create_session_factory(engine)
+    try:
+        # 1. Exact overlapping reproduction: A writes inside atomic_write_transaction;
+        # B executes SELECT 1 and closes before A commits.
+        session_a = session_factory()
+        session_b = session_factory()
+        try:
+            with atomic_write_transaction(session_a):
+                session_a.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
+                session_a.flush()
+
+                assert session_b.execute(text("SELECT 1")).scalar_one() == 1
+                session_b.close()
+        finally:
+            session_a.close()
+
+        with session_factory() as check_session:
+            count = check_session.execute(
+                text("SELECT count(*) FROM workspaces")
+            ).scalar_one()
+            assert count == 1
+
+        # 2. Multi-thread concurrent writes on shared in-memory SQLite
+        barrier = threading.Barrier(4)
+
+        def _write_worker(_i: int) -> None:
+            with session_factory() as s:
+                barrier.wait()
+                with atomic_write_transaction(s):
+                    s.add(Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value))
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(_write_worker, range(4)))
+
+        with session_factory() as check_session:
+            count = check_session.execute(
+                text("SELECT count(*) FROM workspaces")
+            ).scalar_one()
+            assert count == 5
+    finally:
+        engine.dispose()
