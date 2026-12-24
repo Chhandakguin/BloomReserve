@@ -259,12 +259,14 @@ class ProviderPacer:
         self._next_allowed_at: float = 0.0
 
     def wait_turn(self, *, timeout_seconds: float | None = None) -> None:
-        """Reserve a paced slot and sleep outside the lock if needed."""
+        """Reserve a paced slot and sleep outside the lock if remaining budget allows."""
         with self._lock:
             now = self._clock()
             scheduled = max(now, self._next_allowed_at)
             wait_s = scheduled - now
-            if timeout_seconds is not None and wait_s >= timeout_seconds:
+            if timeout_seconds is not None and (
+                timeout_seconds <= 0.1 or wait_s >= (timeout_seconds - 0.1)
+            ):
                 raise VoiceProviderUnavailableError(
                     "Remaining voice request budget exhausted while pacing Gnani API calls."
                 )
@@ -343,16 +345,20 @@ class GnaniVoiceClient:
         api_key = self._require_key()
         lang_code = _GNANI_LANGUAGE_HINTS.get(language_hint, "bn-IN,hi-IN,en-IN")
         keyterms_csv = ",".join(keyterms[:200])
-        deadline = self._clock() + max(0.5, float(timeout_seconds))
+        deadline = self._clock() + max(0.0, float(timeout_seconds))
 
         for attempt in range(2):
             remaining = deadline - self._clock()
-            if remaining <= 0.5:
+            if remaining <= 0.1:
                 raise VoiceProviderUnavailableError(
                     "Gnani STT request budget exhausted before call."
                 )
             self._pacer.wait_turn(timeout_seconds=remaining)
-            call_timeout = max(0.5, deadline - self._clock())
+            call_timeout = deadline - self._clock()
+            if call_timeout <= 0.1:
+                raise VoiceProviderUnavailableError(
+                    "Gnani STT request budget exhausted during pacing."
+                )
             t0 = self._clock()
             try:
                 with httpx.Client(
@@ -453,12 +459,22 @@ class GnaniVoiceClient:
         if clean_container == "wav":
             audio_config["encoding"] = "linear_pcm"
 
-        remaining = max(0.5, float(timeout_seconds))
+        deadline = self._clock() + max(0.0, float(timeout_seconds))
+        remaining = deadline - self._clock()
+        if remaining <= 0.1:
+            raise VoiceProviderUnavailableError(
+                "Gnani TTS request budget exhausted before call."
+            )
         self._pacer.wait_turn(timeout_seconds=remaining)
+        call_timeout = deadline - self._clock()
+        if call_timeout <= 0.1:
+            raise VoiceProviderUnavailableError(
+                "Gnani TTS request budget exhausted during pacing."
+            )
         t0 = self._clock()
         try:
             with httpx.Client(
-                timeout=remaining, transport=self._transport
+                timeout=call_timeout, transport=self._transport
             ) as client:
                 resp = client.post(
                     f"{self._base_url}/api/v1/tts/inference",

@@ -210,6 +210,7 @@ def inspect_harvest(
         rate_limiter.check_and_record(
             session_ctx.workspace_id,
             max_requests=settings.vision_rate_limit_per_minute,
+            global_max_requests=settings.vision_global_rate_limit_per_minute,
         )
         override_vision_fn = request.app.dependency_overrides.get(get_vision_client)
         vision_client: VisionModelClient = (

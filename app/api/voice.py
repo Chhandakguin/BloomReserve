@@ -160,6 +160,7 @@ def voice_stt_extract(
         rate_limiter.check_and_record(
             session_ctx.workspace_id,
             max_requests=settings.voice_rate_limit_per_minute,
+            global_max_requests=settings.voice_global_rate_limit_per_minute,
             error_factory=lambda msg, retry: VoiceRateLimitExceededError(
                 msg, retry_after_seconds=retry
             ),
@@ -320,6 +321,7 @@ def synthesize_voice_explanation(
         rate_limiter.check_and_record(
             session_ctx.workspace_id,
             max_requests=settings.voice_rate_limit_per_minute,
+            global_max_requests=settings.voice_global_rate_limit_per_minute,
             error_factory=lambda msg, retry: VoiceRateLimitExceededError(
                 msg, retry_after_seconds=retry
             ),

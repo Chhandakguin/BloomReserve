@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     vision_max_dimension_px: int = Field(default=8192, ge=64, le=16384)
     vision_max_pixels: int = Field(default=25_000_000, ge=4096, le=100_000_000)
     vision_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
+    vision_global_rate_limit_per_minute: int = Field(default=30, ge=1, le=3000)
     gnani_api_key: SecretStr = SecretStr("")
     gnani_api_url: str = _DEFAULT_GNANI_VACHANA_URL
     gnani_stt_model: str = "prisma-v3.0"
@@ -129,6 +130,7 @@ class Settings(BaseSettings):
     voice_tts_timeout_seconds: float = Field(default=10.0, gt=0.0, le=30.0)
     voice_total_timeout_seconds: float = Field(default=30.0, gt=0.0, le=60.0)
     voice_rate_limit_per_minute: int = Field(default=15, ge=1, le=600)
+    voice_global_rate_limit_per_minute: int = Field(default=45, ge=1, le=3000)
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_timeout_seconds: float = Field(default=8.0, gt=0.0, le=30.0)
     open_meteo_max_stale_minutes: int = Field(default=180, ge=5, le=1440)
