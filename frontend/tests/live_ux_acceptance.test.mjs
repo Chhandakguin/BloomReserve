@@ -38,3 +38,18 @@ test("Phase A: Welcome & Settings expose persistent How It Works and How to Use 
   const satInfoHtml = renderInfoPage({ lang: "sat", session: null }, "how-it-works");
   assert.ok(satInfoHtml.includes("Experimental text preview only"), "Santali explicitly marked preview-only on info pages");
 });
+
+test("Phase B: Responsive desktop shell supports up to 1440px with desktop sidebar and mobile-only bottom navigation", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const appSrc = fs.readFileSync(path.join(__dirname, "../src/js/app.js"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(__dirname, "../src/input.css"), "utf8");
+
+  assert.ok(appSrc.includes("max-w-[1440px]"), "Shell scales up to 1440px on desktop");
+  assert.ok(appSrc.includes("lg:grid-cols-[260px_minmax(0,1fr)]"), "Desktop uses persistent sidebar + main grid");
+  assert.ok(appSrc.includes('<aside class="hidden lg:flex'), "Sidebar navigation shown on desktop");
+  assert.ok(appSrc.includes('class="lg:hidden fixed bottom-0'), "Fixed bottom navigation restricted to mobile/tablet");
+  assert.ok(cssSrc.includes("@media (min-width: 1024px)"), "Desktop media query resets bottom-nav scroll offset");
+});

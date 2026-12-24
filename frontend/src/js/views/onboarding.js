@@ -10,7 +10,7 @@ export function renderOnboarding(state) {
   const idx = Math.max(0, Math.min(2, state.onboardingStep || 0));
   const current = d.obSteps[idx];
 
-  return `<div class="min-h-screen max-w-md md:max-w-3xl lg:max-w-4xl mx-auto px-5 md:px-8 py-6 md:py-10 flex flex-col justify-between gap-6">
+  return `<div class="min-h-screen w-full max-w-md md:max-w-4xl lg:max-w-[1440px] mx-auto px-5 md:px-8 lg:px-12 py-6 md:py-10 flex flex-col justify-between gap-6">
     <header class="flex items-center justify-between gap-2 pb-4 border-b border-outline/20">
       <div class="flex items-center gap-2">
         <button type="button" data-action="nav" data-route="welcome" aria-label="${esc(d.back)}" class="min-h-[48px] min-w-[48px] rounded-lg bg-surface-container border border-outline/30 flex items-center justify-center text-on-surface">

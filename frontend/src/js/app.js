@@ -728,7 +728,7 @@ function renderShell(innerHtml) {
 
   if (!showNav) return innerHtml;
 
-  const navBtn = (route, tab, iconHtml, label, active) => `
+  const mobileNavBtn = (route, tab, iconHtml, label, active) => `
     <button type="button" data-action="nav-tab" data-route="${route}" data-tab="${tab || ""}" ${active ? 'aria-current="page"' : ""}
       class="min-h-[56px] py-2 flex flex-col items-center justify-center gap-0.5 text-on-surface font-label ${
         active ? "border-t-4 border-primary font-semibold" : ""
@@ -736,54 +736,108 @@ function renderShell(innerHtml) {
       ${iconHtml}<span class="text-label-sm sm:text-label-md">${esc(label)}</span>
     </button>`;
 
-  return `<div class="min-h-screen max-w-md md:max-w-3xl lg:max-w-5xl mx-auto flex flex-col relative">
-    <header class="sticky top-0 z-20 bg-surface border-b border-outline/25 px-4 md:px-6 py-3 flex flex-col gap-2">
-      <div class="flex items-center justify-between gap-2">
-        <button type="button" data-action="nav" data-route="${isFarmer ? "home" : "buyer"}" class="flex items-center gap-2.5 text-left min-h-[48px]">
-          ${logoSvg("w-8 h-8 text-primary shrink-0", "fill-surface")}
+  const sidebarNavBtn = (route, tab, iconHtml, label, active) => `
+    <button type="button" data-action="nav-tab" data-route="${route}" data-tab="${tab || ""}" ${active ? 'aria-current="page"' : ""}
+      class="min-h-[48px] w-full px-3.5 py-2.5 rounded-lg flex items-center gap-3 text-left font-label text-label-md transition-colors ${
+        active
+          ? "bg-primary text-on-primary font-semibold"
+          : "text-on-surface hover:bg-surface/60"
+      }">
+      ${iconHtml}<span>${esc(label)}</span>
+    </button>`;
+
+  const navItems = [
+    ...(isFarmer ? [["home", "", icons.home(), d.navHome, state.route === "home" || state.route === "audit"]] : []),
+    ["harvests", "harvests", icons.flower(), d.navHarvests, state.route === "harvests" && state.hoTab !== "orders"],
+    ["harvests", "orders", icons.orders(), d.navOrders, state.route === "harvests" && state.hoTab === "orders"],
+    ["buyer", "", icons.shield(), d.navBuyer, state.route === "buyer"],
+  ];
+
+  return `<div class="min-h-screen w-full max-w-[1440px] mx-auto flex flex-col lg:grid lg:grid-cols-[260px_minmax(0,1fr)] relative">
+    <aside class="hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen bg-surface-container border-r border-outline/25 p-5 justify-between gap-6">
+      <div class="flex flex-col gap-5">
+        <button type="button" data-action="nav" data-route="${isFarmer ? "home" : "buyer"}" class="flex items-center gap-3 text-left min-h-[48px]">
+          ${logoSvg("w-9 h-9 text-primary shrink-0", "fill-surface")}
           <span>
             <span class="font-display text-title-md text-primary leading-tight block">${esc(d.brand)}</span>
             <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.demoBadge)} • ${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
           </span>
         </button>
-        <div class="flex items-center gap-1.5">
-          <button type="button" data-action="toggle-lang" class="min-h-[48px] px-3 rounded-lg bg-surface-container border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center">${esc(d.switchLangLabel)}</button>
-          <button type="button" data-action="nav" data-route="settings" aria-label="${esc(d.settings)}" class="min-h-[48px] min-w-[48px] rounded-lg bg-surface-container border border-outline/30 flex items-center justify-center text-on-surface">
-            ${icons.settings("w-5 h-5")}
+
+        <nav aria-label="${esc(d.primaryNavLabel)}" class="flex flex-col gap-1.5">
+          ${navItems.map(([r, tab, ic, lbl, act]) => sidebarNavBtn(r, tab, ic, lbl, act)).join("")}
+          <button type="button" data-action="nav" data-route="settings" ${state.route === "settings" ? 'aria-current="page"' : ""}
+            class="min-h-[48px] w-full px-3.5 py-2.5 rounded-lg flex items-center gap-3 text-left font-label text-label-md transition-colors ${
+              state.route === "settings" ? "bg-primary text-on-primary font-semibold" : "text-on-surface hover:bg-surface/60"
+            }">
+            ${icons.settings("w-5 h-5")}<span>${esc(d.settings)}</span>
           </button>
-        </div>
+        </nav>
       </div>
-      <div class="flex flex-wrap items-center justify-between gap-2 text-on-surface-variant font-label text-label-sm">
+
+      <div class="border-t border-outline/20 pt-4 flex flex-col gap-2 font-label text-label-sm text-on-surface-variant">
         <span class="inline-flex items-center gap-1.5">
           <span class="w-2 h-2 rounded-full ${online ? "bg-risk-low" : "bg-risk-uncertain"}"></span>
           <span>${esc(online ? d.online : d.offline)}</span>
         </span>
         <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button type="button" data-action="nav" data-route="how-it-works" class="text-primary underline underline-offset-4 text-left">${esc(d.infoHowItWorks.shortLabel)}</button>
+          <button type="button" data-action="nav" data-route="how-to-use" class="text-primary underline underline-offset-4 text-left">${esc(d.infoHowToUse.shortLabel)}</button>
+        </div>
       </div>
-      ${
-        state.sessionBanner
-          ? `<div role="alert" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-label text-label-sm">
-               <span>${esc(state.sessionBanner)}</span>
-               <button type="button" data-action="start-demo-session" class="min-h-[48px] px-3 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.newDemoSession)}</button>
-             </div>`
-          : ""
-      }
-      ${
-        state.errors.global
-          ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high px-3 py-2 font-label text-label-sm">${esc(state.errors.global)}</div>`
-          : ""
-      }
-    </header>
+    </aside>
 
-    <main id="main-content" class="flex-1 px-4 md:px-6 pt-5 pb-28">
-      ${innerHtml}
-    </main>
+    <div class="flex flex-col min-w-0 flex-1">
+      <header class="sticky top-0 z-20 bg-surface border-b border-outline/25 px-4 md:px-6 lg:px-8 py-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <button type="button" data-action="nav" data-route="${isFarmer ? "home" : "buyer"}" class="flex lg:hidden items-center gap-2.5 text-left min-h-[48px]">
+            ${logoSvg("w-8 h-8 text-primary shrink-0", "fill-surface")}
+            <span>
+              <span class="font-display text-title-md text-primary leading-tight block">${esc(d.brand)}</span>
+              <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.demoBadge)} • ${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
+            </span>
+          </button>
+          <div class="hidden lg:flex items-center gap-3 font-label text-label-sm text-on-surface-variant">
+            <span class="px-2.5 py-1 rounded-full bg-surface-container text-on-surface font-medium">${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
+            <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button type="button" data-action="toggle-lang" class="min-h-[48px] px-3 rounded-lg bg-surface-container border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center">${esc(d.switchLangLabel)}</button>
+            <button type="button" data-action="nav" data-route="settings" aria-label="${esc(d.settings)}" class="min-h-[48px] min-w-[48px] lg:hidden rounded-lg bg-surface-container border border-outline/30 flex items-center justify-center text-on-surface">
+              ${icons.settings("w-5 h-5")}
+            </button>
+          </div>
+        </div>
+        <div class="flex lg:hidden flex-wrap items-center justify-between gap-2 text-on-surface-variant font-label text-label-sm">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full ${online ? "bg-risk-low" : "bg-risk-uncertain"}"></span>
+            <span>${esc(online ? d.online : d.offline)}</span>
+          </span>
+          <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
+        </div>
+        ${
+          state.sessionBanner
+            ? `<div role="alert" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-label text-label-sm">
+                 <span>${esc(state.sessionBanner)}</span>
+                 <button type="button" data-action="start-demo-session" class="min-h-[48px] px-3 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.newDemoSession)}</button>
+               </div>`
+            : ""
+        }
+        ${
+          state.errors.global
+            ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high px-3 py-2 font-label text-label-sm">${esc(state.errors.global)}</div>`
+            : ""
+        }
+      </header>
 
-    <nav aria-label="${esc(d.primaryNavLabel)}" class="fixed bottom-0 left-0 right-0 max-w-md md:max-w-3xl lg:max-w-5xl mx-auto z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
-      ${isFarmer ? navBtn("home", "", icons.home(), d.navHome, state.route === "home" || state.route === "audit") : ""}
-      ${navBtn("harvests", "harvests", icons.flower(), d.navHarvests, state.route === "harvests" && state.hoTab !== "orders")}
-      ${navBtn("harvests", "orders", icons.orders(), d.navOrders, state.route === "harvests" && state.hoTab === "orders")}
-      ${navBtn("buyer", "", icons.shield(), d.navBuyer, state.route === "buyer")}
+      <main id="main-content" class="flex-1 px-4 md:px-6 lg:px-8 pt-5 pb-28 lg:pb-10">
+        ${innerHtml}
+      </main>
+    </div>
+
+    <nav aria-label="${esc(d.primaryNavLabel)}" class="lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
+      ${navItems.map(([r, tab, ic, lbl, act]) => mobileNavBtn(r, tab, ic, lbl, act)).join("")}
     </nav>
   </div>`;
 }

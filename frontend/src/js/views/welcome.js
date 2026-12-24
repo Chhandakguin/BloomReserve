@@ -23,7 +23,7 @@ export function renderWelcome(state, ctx) {
     </button>`;
   };
 
-  return `<div class="min-h-screen max-w-md md:max-w-3xl lg:max-w-5xl mx-auto px-5 md:px-8 py-6 md:py-10 flex flex-col justify-between gap-6">
+  return `<div class="min-h-screen w-full max-w-md md:max-w-4xl lg:max-w-[1440px] mx-auto px-5 md:px-8 lg:px-12 py-6 md:py-10 flex flex-col justify-between gap-6">
     <header class="flex flex-wrap items-center justify-between gap-2 border-b border-outline/20 pb-4">
       <div class="flex items-center gap-2.5">
         ${logoSvg("w-9 h-9 text-primary shrink-0", "fill-surface")}
