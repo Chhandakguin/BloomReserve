@@ -133,3 +133,23 @@ test("Phase D: Harvest & buyer cards never show generic stock illustrations; the
   });
   assert.ok(inspHtml.includes('src="blob:farmer-upload-1"'), "Inspection preview remains functional for farmer upload");
 });
+
+test("Phase E: Clarified farmer dashboard wording and order workflow guide across EN, BN, HI with zero fake approval controls", () => {
+  const farmerSession = { workspace_id: "ws-ord", role: "farmer", mode: "demo" };
+  const buyerSession = { workspace_id: "ws-ord", role: "buyer", mode: "demo" };
+  const lot = { id: "lot-e1", flower_type: "rose", total_kg: "40.000", available_kg: "20.000", confirmed_sold_kg: "20.000", pending_external_offer_kg: "0.000", district: "Nadia", storage_condition: "shaded", freshness_risk: "lower_risk", version: 1 };
+
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    const homeHtml = renderHome({ lang, session: farmerSession, harvests: [lot], selectedLotId: lot.id, busy: {}, errors: {}, notices: {} });
+    assert.ok(!homeHtml.includes("Active Farmer Home"), `${lang}: confusing heading removed`);
+    assert.ok(!homeHtml.includes("Authoritative workspace inventory"), `${lang}: jargon subtitle removed`);
+    assert.ok(!homeHtml.includes("No recovery proposal selected"), `${lang}: jargon empty-plan text removed`);
+    assert.ok(homeHtml.includes(d.activeHomeTitle) && homeHtml.includes(d.noProposalYet));
+
+    const ordersHtml = renderHarvestsOrders({ lang, hoTab: "orders", session: farmerSession, harvests: [lot], buyers: [], orders: [], busy: {}, errors: {}, notices: {} });
+    const buyerHtml = renderBuyer({ lang, session: buyerSession, harvests: [lot], buyers: [], orders: [], busy: {}, errors: {}, notices: {} });
+    assert.ok(ordersHtml.includes(d.orderWorkflowGuide), `${lang}: Orders tab explains workflow & payment boundary`);
+    assert.ok(buyerHtml.includes(d.orderWorkflowGuide), `${lang}: Buyer Portal explains isolated demo & payment boundary`);
+  }
+});

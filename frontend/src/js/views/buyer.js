@@ -84,7 +84,10 @@ export function renderBuyer(state) {
                <span>${esc(state.busy.role ? d.roleSwitching : d.switchToBuyerBtn)}</span>
              </button>
            </section>`
-        : `<p class="font-label text-label-sm text-on-surface-variant">${esc(d.buyerNoPrivatePricing)}</p>
+        : `<div class="rounded-lg bg-surface-container border border-outline/25 p-3.5 flex flex-col gap-1 font-label text-label-sm text-on-surface-variant">
+             <p class="text-on-surface">${esc(d.orderWorkflowGuide)}</p>
+             <p>${esc(d.buyerNoPrivatePricing)}</p>
+           </div>
 
            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
              <div class="lg:col-span-7 flex flex-col gap-6">

@@ -200,6 +200,9 @@ export function renderHarvestsOrders(state) {
              }
            </section>`
         : `<section class="flex flex-col gap-4">
+             <div class="rounded-lg bg-surface-container border border-outline/25 p-3.5 font-label text-label-sm text-on-surface">
+               ${esc(d.orderWorkflowGuide)}
+             </div>
              ${
                state.errors.orders
                  ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high p-3 font-label text-label-sm">${esc(state.errors.orders)}</div>`
