@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: bloomreserve
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: SESSION_TTL_SECONDS
+        value: "28800"
+      - key: RECOVERY_PROPOSAL_TTL_SECONDS
+        value: "900"
+      - key: GNANI_API_URL
+        value: https://api.vachana.ai
+      - key: OPEN_METEO_BASE_URL
+        value: https://api.open-meteo.com/v1/forecast
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GNANI_API_KEY
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
