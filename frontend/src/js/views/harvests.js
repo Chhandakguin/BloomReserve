@@ -1,5 +1,5 @@
 /**
- * 07 Harvests & Orders View — authoritative lists from /api/harvests and /api/orders.
+ * 07 Harvests & Orders View: authoritative lists from /api/harvests and /api/orders.
  */
 import {
   esc,

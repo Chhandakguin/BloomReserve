@@ -1,5 +1,5 @@
 /**
- * 09 Explainability & Audit View (BR12) — exact backend Decimal values, canonical
+ * 09 Explainability & Audit View (BR12): exact backend Decimal values, canonical
  * allocation fields (`q_i`, `p_i`, `net_inr`), status-aware revenue labels,
  * historical/expired safety, and authoritative TTS reconciliation (P3-01, P3-02, P3-09).
  */

@@ -1,5 +1,5 @@
 /**
- * 03 Empty Farmer Home & 06 Active Farmer Home — strictly driven by real backend state.
+ * 03 Empty Farmer Home & 06 Active Farmer Home: strictly driven by real backend state.
  * UX-04: Farmer-only session thumbnail (when inspected & valid flower) or localized placeholder.
  * UX-06: 6 clear farmer metrics (Total, Buyer-reserved, Unsold, Confirmed order value gross/unpaid,
  *        Projected backup earnings, Pending external offers).

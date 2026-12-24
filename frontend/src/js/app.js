@@ -1,5 +1,5 @@
 /**
- * BloomReserve Phase 3 — Modular Vanilla JS (ES Modules) Frontend Orchestrator.
+ * BloomReserve Phase 3: Modular Vanilla JS (ES Modules) Frontend Orchestrator.
  * Single shared codebase for BN (default), EN, HI, and experimental Santali text preview.
  * Backend FastAPI API is always the authoritative source of state & financial math.
  */
@@ -1561,7 +1561,7 @@ async function handleHarvestSubmit(ev) {
     min_acceptable_price_per_kg: String(f.min_acceptable_price_per_kg).trim(),
     fallback_net_per_kg: String(f.fallback_net_per_kg === "" ? "0.00" : f.fallback_net_per_kg).trim(),
   };
-  // P3-04: Manual submission takes precedence — invalidate pending extraction without changing UUID.
+  // P3-04: Manual submission takes precedence: invalidate pending extraction without changing UUID.
   voiceReqSeq += 1;
   state.busy.voice = false;
   await submitHarvestPayload(payload);
@@ -2275,7 +2275,7 @@ async function handlePlayTts(proposalId, language) {
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     if (res.proposal_id !== proposalId) return;
 
-    // Phase D (Status Evidence Channel — INDEPENDENT of audioPlaySeq cancellation!):
+    // Phase D (Status Evidence Channel: INDEPENDENT of audioPlaySeq cancellation!):
     // Preserve matching terminal TTS status evidence even if audio playback was cancelled
     // by a concurrent refresh that later failed, while giving newer successful GETs precedence.
     if (res.proposal_status && res.proposal_status !== expectedStatus && isTerminalProposalStatus(res.proposal_status)) {
@@ -2302,7 +2302,7 @@ async function handlePlayTts(proposalId, language) {
       return;
     }
 
-    // Audio Playback Channel — strictly gated by audioPlaySeq and active view.
+    // Audio Playback Channel: strictly gated by audioPlaySeq and active view.
     if (myAudioSeq !== audioPlaySeq || !isStillViewingProposal()) {
       return;
     }

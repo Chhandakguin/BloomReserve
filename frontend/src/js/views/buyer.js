@@ -1,5 +1,5 @@
 /**
- * 08 Buyer Portal View — real demo role switch, standing demand CRUD, real order placement & cancellation.
+ * 08 Buyer Portal View: real demo role switch, standing demand CRUD, real order placement & cancellation.
  * Strictly honors backend role boundaries (buyer creates/edits `standing_platform`, never sees private reserve pricing).
  */
 import {

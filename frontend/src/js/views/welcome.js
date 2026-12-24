@@ -1,5 +1,5 @@
 /**
- * 01 Welcome View — Language selection + real server-issued demo session creation.
+ * 01 Welcome View: Language selection + real server-issued demo session creation.
  * UX-01: No persistent "Isolated Demo" badge or "Online" text (offline shown only when disconnected).
  * UX-02: "Every Flower Deserves a Buyer." + crisp CTA + full-width balanced responsive footer.
  */

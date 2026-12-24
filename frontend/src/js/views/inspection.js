@@ -160,7 +160,7 @@ function renderInspectionResult(state, res, selectedLot, d) {
       ? "bg-risk-uncertain-container text-on-risk-uncertain-container border-risk-uncertain"
       : "bg-risk-low-container text-on-risk-low-container border-risk-low";
 
-  // P3-14: Explicit language selection — NEVER show Bengali narratives as Hindi!
+  // P3-14: Explicit language selection: NEVER show Bengali narratives as Hindi!
   const lang = state.lang;
   let flowerDisplay;
   let visualNotes;
@@ -174,13 +174,13 @@ function renderInspectionResult(state, res, selectedLot, d) {
     const condHi = tCondition("hi", res.observed_condition);
     visualNotes = d.hiInspectObsSummary(flowerDisplay, condHi);
     if (res.visual_notes_en || res.risk_summary_en) {
-      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" — ");
+      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" | ");
     }
   } else {
     flowerDisplay = res.flower_name_bn || tFlower("bn", res.detected_flower_type);
     visualNotes = res.visual_notes_bn || "";
     if (!visualNotes && res.visual_notes_en) {
-      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" — ");
+      originalEnNotes = [res.visual_notes_en, res.risk_summary_en].filter(Boolean).join(" | ");
     }
   }
 

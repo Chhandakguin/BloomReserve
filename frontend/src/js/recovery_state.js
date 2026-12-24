@@ -1,7 +1,7 @@
 /**
  * Entity-Keyed Recovery Proposal Finite State Machine & In-Memory Authoritative Store.
  *
- * Architectural principles (Phase A–D):
+ * Architectural principles (Phase A-D):
  * 1. Single in-memory source of truth per (workspaceId, lotId) for the latest verified
  *    proposal reference; sessionStorage is strictly optional write-through persistence.
  * 2. Per-proposal entity FSM keyed by (workspaceId, lotId, proposalId), completely
@@ -11,7 +11,7 @@
  *    - "mutating"          : approve/reject POST in flight (survives A -> B -> A navigation)
  *    - "reconciling"       : authoritative GET /api/recovery/{id} in flight
  *    - "unresolved_locked" : ambiguous mutation failure or failed refresh with terminal/expiry evidence
- *    - "terminal_verified" : verified terminal server status (monotonic — stale awaiting reads cannot reverse)
+ *    - "terminal_verified" : verified terminal server status (monotonic: stale awaiting reads cannot reverse)
  * 4. Audio playback lifecycle is separated from proposal status evidence so cancelled
  *    audio never discards useful terminal TTS status evidence, while newer successful
  *    authoritative GETs always take precedence.
@@ -371,7 +371,7 @@ export function createRecoveryStore() {
     proposal,
     { reconcileFailedMsg, decisionUncertainMsg = null, lotGeneration = null } = {}
   ) {
-    // A1: Generation & authoritative reference guards — absent ref can NEVER be recreated by an old read.
+    // A1: Generation & authoritative reference guards: absent ref can NEVER be recreated by an old read.
     if (lotGeneration !== null && lotGeneration !== getLotGeneration(wsId, lotId)) {
       return { applied: false, invalidated: true, entity: null };
     }
