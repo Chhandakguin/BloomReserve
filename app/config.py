@@ -1,10 +1,21 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+import secrets
 from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PLACEHOLDER_SECRETS = frozenset(
+    {
+        "",
+        "replace-with-strong-random-secret",
+        "changeme",
+        "secret",
+    }
+)
+_EPHEMERAL_DEV_SECRET = secrets.token_hex(32)
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -49,8 +60,12 @@ class Settings(BaseSettings):
     )
     db_echo: bool = False
 
-    # Future phase placeholders (unused in Phase 1.1; kept optional so local dev/tests run cleanly).
+    # Phase 1.2 signed session configuration
     session_secret_key: SecretStr = SecretStr("")
+    session_ttl_seconds: int = Field(default=28800, ge=1, le=86400)
+    session_cookie_name: str = "bloomreserve_session"
+
+    # Phase 2+ external AI / voice API keys
     groq_api_key: SecretStr = SecretStr("")
     gnani_api_key: SecretStr = SecretStr("")
     gnani_api_url: str = ""
@@ -60,6 +75,29 @@ class Settings(BaseSettings):
     def normalized_database_url(self) -> str:
         """Return the normalized SQLAlchemy database URL."""
         return normalize_database_url(self.database_url)
+
+    def get_session_signing_key(self) -> bytes:
+        """Return validated HMAC-SHA256 signing key bytes.
+
+        In production, an explicit strong `SESSION_SECRET_KEY` (>= 32 chars, non-placeholder)
+        is mandatory. In development/test, an empty key falls back to a process-ephemeral
+        CSPRNG key rather than a hardcoded static secret.
+        """
+        raw = self.session_secret_key.get_secret_value().strip()
+        if self.app_env == "production":
+            if raw in _PLACEHOLDER_SECRETS or len(raw) < 32:
+                raise RuntimeError(
+                    "SESSION_SECRET_KEY must be set to a strong random secret (>= 32 chars) in production."
+                )
+            return raw.encode("utf-8")
+
+        if raw in _PLACEHOLDER_SECRETS:
+            return _EPHEMERAL_DEV_SECRET.encode("utf-8")
+        if len(raw) < 16:
+            raise RuntimeError(
+                "SESSION_SECRET_KEY must be at least 16 characters when explicitly configured."
+            )
+        return raw.encode("utf-8")
 
 
 @lru_cache

@@ -1,36 +1,63 @@
-"""FastAPI application entrypoint for BloomReserve (Phase 1.1 foundation)."""
+"""FastAPI application entrypoint for BloomReserve."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine
+from sqlalchemy.orm import Session
 
-from app.config import get_settings
-from app.db.session import check_db_connection, get_engine, init_db
+from app.api.sessions import router as sessions_router
+from app.config import Settings, get_settings
+from app.db.session import (
+    check_db_connection,
+    create_session_factory,
+    get_db,
+    get_engine,
+    init_db,
+)
 
 
-def create_app(engine: Engine | None = None) -> FastAPI:
+def create_app(
+    engine: Engine | None = None,
+    settings: Settings | None = None,
+) -> FastAPI:
     """Create and configure the BloomReserve FastAPI application."""
-    settings = get_settings()
+    active_settings = settings or get_settings()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         db_engine = engine or get_engine()
         application.state.db_engine = db_engine
+        application.state.settings = active_settings
         init_db(db_engine)
         yield
 
     application = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
+        title=active_settings.app_name,
+        version=active_settings.app_version,
         description="BloomReserve — Autonomous Harvest Recovery Engine",
         lifespan=lifespan,
     )
+    application.state.settings = active_settings
+
+    if engine is not None:
+        injected_factory = create_session_factory(engine)
+
+        def _override_get_db() -> Generator[Session, None, None]:
+            session = injected_factory()
+            try:
+                yield session
+            finally:
+                session.close()
+
+        application.dependency_overrides[get_db] = _override_get_db
+
+    application.include_router(sessions_router)
 
     @application.get("/health", tags=["system"])
     def health() -> Any:
@@ -48,9 +75,9 @@ def create_app(engine: Engine | None = None) -> FastAPI:
 
         payload = {
             "status": "ok" if db_status == "ok" else "degraded",
-            "service": settings.app_name,
-            "version": settings.app_version,
-            "env": settings.app_env,
+            "service": active_settings.app_name,
+            "version": active_settings.app_version,
+            "env": active_settings.app_env,
             "database": {
                 "status": db_status,
                 "dialect": db_engine.dialect.name,
