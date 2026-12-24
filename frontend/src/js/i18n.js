@@ -363,6 +363,75 @@ const EN = {
       },
     ],
   },
+  infoPrivacy: {
+    shortLabel: "Privacy Policy",
+    title: "Privacy Policy",
+    subtitle: "How this BloomReserve prototype handles workspace data, audio, photos, and weather lookups",
+    sections: [
+      {
+        heading: "1. Isolated Demo Workspaces & Cookies",
+        body: "BloomReserve operates as a demonstration prototype with isolated workspaces and no phone signup or Aadhaar collection. An HttpOnly signed session cookie authenticates your workspace role.",
+      },
+      {
+        heading: "2. Browser Storage (Offline Drafts & Preferences)",
+        body: "Language preferences, recovery markers, and unconfirmed offline harvest drafts are stored locally in your browser's localStorage, sessionStorage, and IndexedDB so work survives temporary connectivity loss.",
+      },
+      {
+        heading: "3. Third-Party AI & Weather Services",
+        body: "When you use voice intake, audio is processed by Gnani (with optional Sarvam fallback) and structured extraction runs on Groq. When you inspect a flower photo, the image is sent to Groq Vision and is not persisted by BloomReserve after inspection. District coordinates are sent to Open-Meteo for outdoor weather context.",
+      },
+      {
+        heading: "4. Prototype Data Retention Limits",
+        body: "This prototype does not provide automated self-service server account deletion or enterprise data export. Avoid entering sensitive personal data beyond demo testing.",
+      },
+    ],
+  },
+  infoTerms: {
+    shortLabel: "Terms & Conditions",
+    title: "Terms and Conditions",
+    subtitle: "Prototype boundaries, advisory outputs, and farmer decision control",
+    sections: [
+      {
+        heading: "1. Demonstration Prototype Only",
+        body: "BloomReserve is an engineering prototype built for evaluation and demonstration. It is not a production marketplace, financial intermediary, or legally binding brokerage.",
+      },
+      {
+        heading: "2. Advisory Risk & Exact Recovery Math",
+        body: "Visual condition and Open-Meteo weather outputs provide qualitative urgency guidance only and never guarantee flower shelf life. Recovery proposals use deterministic Decimal calculations and execute only upon explicit farmer approval.",
+      },
+      {
+        heading: "3. No Online Payment Processing",
+        body: "BloomReserve does not process online payments, hold escrow funds, or guarantee settlement. Any commercial settlement occurs directly between farmer and buyer outside the app.",
+      },
+      {
+        heading: "4. External Buyer Contacts",
+        body: "Local buyer contacts added by a farmer stay private to the farmer role. Sharing a WhatsApp offer link opens WhatsApp externally and does not create a confirmed sale.",
+      },
+    ],
+  },
+  infoCancellation: {
+    shortLabel: "Cancellation & Refund Policy",
+    title: "Order Cancellation and Refund Policy",
+    subtitle: "How cancellations affect stock and why online refunds do not apply",
+    sections: [
+      {
+        heading: "1. Cancelling a Platform Demo Order",
+        body: "Confirmed platform orders inside a demo workspace can be cancelled from the Orders list or Buyer Portal. Cancellation immediately releases reserved quantity back to Available inventory.",
+      },
+      {
+        heading: "2. Autonomous Recovery Proposal",
+        body: "When an order is cancelled, BloomReserve computes an alternative selling plan from active standing demand and private local contacts. No replacement order is confirmed until the farmer explicitly approves it.",
+      },
+      {
+        heading: "3. No Online Payments or Automated Refunds",
+        body: "Because BloomReserve does not collect, hold, or process online payments, automated payment refunds do not exist in this prototype. Settlement and any direct adjustments remain strictly between buyer and farmer on delivery.",
+      },
+      {
+        heading: "4. External WhatsApp Offers",
+        body: "External offers shared via WhatsApp are unconfirmed inquiries awaiting buyer reply and are never counted as confirmed orders or prepaid revenue.",
+      },
+    ],
+  },
   valFlowerRequired: "Please select a flower type.",
   valQtyInvalid: "Please enter a valid quantity greater than 0 kg (up to 3 decimals).",
   valStorageRequired: "Please select where the flowers are kept.",
@@ -758,6 +827,75 @@ const BN = {
       {
         heading: "ধাপ ৪ — বিকল্প পরিকল্পনা যাচাই ও অনুমোদন",
         body: "কৃষক দৃশ্যে ফিরে নির্ভুল হিসাব দেখুন, অডিও ব্যাখ্যা শুনুন, পরিকল্পনা অনুমোদন বা প্রত্যাখ্যান করুন, অথবা নিজস্ব স্থানীয় ক্রেতাকে WhatsApp-এ অনিশ্চিত প্রস্তাব পাঠান।",
+      },
+    ],
+  },
+  infoPrivacy: {
+    shortLabel: "গোপনীয়তা নীতি",
+    title: "গোপনীয়তা নীতি",
+    subtitle: "এই BloomReserve প্রোটোটাইপ কীভাবে তথ্য, অডিও, ছবি ও আবহাওয়া প্রক্রিয়া করে",
+    sections: [
+      {
+        heading: "১. আলাদা ডেমো কর্মক্ষেত্র ও কুকি",
+        body: "BloomReserve একটি ডেমো প্রোটোটাইপ যেখানে আলাদা কর্মক্ষেত্র ব্যবহৃত হয় এবং কোনো ফোন সাইনআপ বা আধার নেওয়া হয় না। একটি স্বাক্ষরিত HttpOnly সেশন কুকি আপনার ভূমিকা যাচাই করে।",
+      },
+      {
+        heading: "২. ব্রাউজার স্টোরেজ (অফলাইন খসড়া)",
+        body: "ভাষা পছন্দ, পুনরুদ্ধার চিহ্ন ও অনিশ্চিত অফলাইন ফসল খসড়া আপনার ব্রাউজারের localStorage, sessionStorage ও IndexedDB-তে রাখা হয় যাতে নেটওয়ার্ক বিচ্ছিন্ন হলেও তথ্য সুরক্ষিত থাকে।",
+      },
+      {
+        heading: "৩. তৃতীয় পক্ষের AI ও আবহাওয়া পরিষেবা",
+        body: "ভয়েস ব্যবহার করলে অডিও Gnani (ঐচ্ছিক Sarvam বিকল্পসহ) এবং তথ্য বিশ্লেষণ Groq-এ প্রক্রিয়া হয়। ফুলের ছবি Groq Vision-এ যাচাই হয় এবং সার্ভারে সংরক্ষিত থাকে না। বাইরের আবহাওয়ার জন্য জেলার স্থানাঙ্ক Open-Meteo-তে পাঠানো হয়।",
+      },
+      {
+        heading: "৪. প্রোটোটাইপ তথ্য সংরক্ষণ সীমাবদ্ধতা",
+        body: "এই প্রোটোটাইপে স্বয়ংক্রিয় সার্ভার ডেটা মুছে ফেলার সুবিধা নেই। ডেমো পরীক্ষার বাইরে ব্যক্তিগত সংবেদনশীল তথ্য দেওয়া থেকে বিরত থাকুন।",
+      },
+    ],
+  },
+  infoTerms: {
+    shortLabel: "শর্তাবলি",
+    title: "ব্যবহারের শর্তাবলি",
+    subtitle: "প্রোটোটাইপের সীমাবদ্ধতা, পরামর্শমূলক ঝুঁকি ও কৃষকের সিদ্ধান্তের অধিকার",
+    sections: [
+      {
+        heading: "১. শুধুমাত্র ডেমো প্রোটোটাইপ",
+        body: "BloomReserve একটি প্রদর্শনী প্রোটোটাইপ। এটি কোনো বাণিজ্যিক প্রোডাকশন মার্কেটপ্লেস বা আর্থিক মধ্যস্থতাকারী নয়।",
+      },
+      {
+        heading: "২. পরামর্শমূলক ঝুঁকি ও নির্ভুল হিসাব",
+        body: "ছবি ও Open-Meteo আবহাওয়া থেকে কেবল গুণগত ঝুঁকি দেখানো হয়—ফুল কত ঘণ্টা ভালো থাকবে তার নিশ্চয়তা দেওয়া হয় না। বিকল্প পরিকল্পনা কৃষকের স্পষ্ট অনুমোদন ছাড়া কার্যকর হয় না।",
+      },
+      {
+        heading: "৩. অনলাইন পেমেন্ট প্রক্রিয়া নেই",
+        body: "BloomReserve কোনো অনলাইন পেমেন্ট গ্রহণ বা প্রক্রিয়া করে না। যেকোনো লেনদেন কৃষক ও ক্রেতার মধ্যে সরাসরি হয়।",
+      },
+      {
+        heading: "৪. বাহ্যিক স্থানীয় ক্রেতা",
+        body: "কৃষকের যোগ করা স্থানীয় ক্রেতার তথ্য কেবল কৃষক দৃশ্যেই সীমাবদ্ধ থাকে। WhatsApp-এ প্রস্তাব পাঠানো মানেই বিক্রি নিশ্চিত হওয়া নয়।",
+      },
+    ],
+  },
+  infoCancellation: {
+    shortLabel: "বাতিল ও রিফান্ড নীতি",
+    title: "অর্ডার বাতিল ও রিফান্ড নীতি",
+    subtitle: "অর্ডার বাতিলে মজুদের পরিবর্তন এবং অনলাইন রিফান্ড না থাকার কারণ",
+    sections: [
+      {
+        heading: "১. ডেমো প্ল্যাটফর্ম অর্ডার বাতিল",
+        body: "অর্ডার তালিকা বা ক্রেতা পোর্টাল থেকে নিশ্চিত ডেমো অর্ডার বাতিল করা যায়। বাতিল করলে সংরক্ষিত পরিমাণ সাথে সাথে উপলব্ধ মজুদে ফিরে আসে।",
+      },
+      {
+        heading: "২. স্বয়ংক্রিয় বিকল্প বিক্রির পরিকল্পনা",
+        body: "অর্ডার বাতিল হলে সক্রিয় স্থায়ী চাহিদা ও ব্যক্তিগত স্থানীয় ক্রেতার তথ্যের ভিত্তিতে বিকল্প পরিকল্পনা তৈরি হয়। কৃষকের অনুমোদন ছাড়া কোনো নতুন অর্ডার নিশ্চিত হয় না।",
+      },
+      {
+        heading: "৩. অনলাইন পেমেন্ট বা স্বয়ংক্রিয় রিফান্ড নেই",
+        body: "BloomReserve যেহেতু কোনো অনলাইন পেমেন্ট সংগ্রহ বা প্রক্রিয়া করে না, তাই এই প্রোটোটাইপে স্বয়ংক্রিয় রিফান্ড ব্যবস্থা নেই। পেমেন্ট ও সমন্বয় সরাসরি ডেলিভারির সময় হয়।",
+      },
+      {
+        heading: "৪. বাহ্যিক WhatsApp প্রস্তাব",
+        body: "WhatsApp-এ পাঠানো প্রস্তাব ক্রেতার উত্তরের অপেক্ষায় থাকে এবং কখনোই নিশ্চিত অর্ডার বা অগ্রিম পেমেন্ট হিসেবে গণ্য হয় না।",
       },
     ],
   },
@@ -1197,6 +1335,75 @@ const HI = {
       {
         heading: "चरण 4 — वैकल्पिक योजना की समीक्षा और स्वीकृति",
         body: "किसान दृश्य में लौटकर सटीक हिसाब देखें, ऑडियो विवरण सुनें, योजना स्वीकार या अस्वीकार करें, या अपने निजी स्थानीय खरीदार को WhatsApp पर अनिश्चित प्रस्ताव भेजें।",
+      },
+    ],
+  },
+  infoPrivacy: {
+    shortLabel: "गोपनीयता नीति",
+    title: "गोपनीयता नीति",
+    subtitle: "यह BloomReserve प्रोटोटाइप डेटा, ऑडियो, फोटो और मौसम अनुरोध कैसे संभालता है",
+    sections: [
+      {
+        heading: "1. पृथक डेमो कार्यक्षेत्र और कुकीज़",
+        body: "BloomReserve एक डेमो प्रोटोटाइप है जिसमें पृथक कार्यक्षेत्र होते हैं और फोन साइनअप या आधार नहीं लिया जाता। हस्ताक्षरित HttpOnly सत्र कुकी आपकी भूमिका सत्यापित करती है।",
+      },
+      {
+        heading: "2. ब्राउज़र स्टोरेज (ऑफ़लाइन खसड़े)",
+        body: "भाषा पसंद, पुनर्प्राप्ति चिह्न और अनिश्चित ऑफ़लाइन फसल खसड़े आपके ब्राउज़र के localStorage, sessionStorage और IndexedDB में सहेजे जाते हैं।",
+      },
+      {
+        heading: "3. तृतीय-पक्ष AI और मौसम सेवाएँ",
+        body: "वॉइस उपयोग करने पर ऑडियो Gnani (वैकल्पिक Sarvam विकल्प के साथ) और विवरण निष्कर्षण Groq पर चलता है। फोटो Groq Vision से जाँची जाती है और सर्वर पर स्थायी रूप से सहेजी नहीं जाती। बाहरी मौसम के लिए जिले के निर्देशांक Open-Meteo को भेजे जाते हैं।",
+      },
+      {
+        heading: "4. प्रोटोटाइप डेटा सीमाएँ",
+        body: "इस प्रोटोटाइप में स्व-सेवा सर्वर डेटा हटाने की सुविधा नहीं है। डेमो परीक्षण के अलावा संवेदनशील व्यक्तिगत जानकारी दर्ज न करें।",
+      },
+    ],
+  },
+  infoTerms: {
+    shortLabel: "नियम और शर्तें",
+    title: "नियम और शर्तें",
+    subtitle: "प्रोटोटाइप की सीमाएँ, सलाहकार जोखिम और किसान का निर्णय अधिकार",
+    sections: [
+      {
+        heading: "1. केवल डेमो प्रोटोटाइप",
+        body: "BloomReserve मूल्यांकन और प्रदर्शन के लिए बनाया गया प्रोटोटाइप है। यह कोई वाणिज्यिक प्रोडक्शन मार्केटप्लेस या वित्तीय मध्यस्थ नहीं है।",
+      },
+      {
+        heading: "2. सलाहकार जोखिम और सटीक हिसाब",
+        body: "फोटो और Open-Meteo मौसम केवल गुणात्मक जोखिम दर्शाते हैं और फूलों की शेल्फ-लाइफ़ की गारंटी नहीं देते। वैकल्पिक योजना किसान की स्पष्ट स्वीकृति के बिना लागू नहीं होती।",
+      },
+      {
+        heading: "3. कोई ऑनलाइन भुगतान प्रसंस्करण नहीं",
+        body: "BloomReserve ऑनलाइन भुगतान संसाधित या एकत्र नहीं करता। कोई भी भुगतान किसान और खरीदार के बीच सीधे होता है।",
+      },
+      {
+        heading: "4. बाहरी स्थानीय खरीदार संपर्क",
+        body: "किसान द्वारा जोड़े गए स्थानीय खरीदार संपर्क केवल किसान दृश्य में निजी रहते हैं। WhatsApp लिंक साझा करने से बिक्री पक्की नहीं होती।",
+      },
+    ],
+  },
+  infoCancellation: {
+    shortLabel: "रद्दीकरण और रिफंड नीति",
+    title: "ऑर्डर रद्दीकरण और रिफंड नीति",
+    subtitle: "ऑर्डर रद्द करने का स्टॉक पर प्रभाव और ऑनलाइन रिफंड लागू न होने का कारण",
+    sections: [
+      {
+        heading: "1. डेमो प्लेटफ़ॉर्म ऑर्डर रद्द करना",
+        body: "पक्के डेमो ऑर्डर ऑर्डर सूची या खरीदार पोर्टल से रद्द किए जा सकते हैं। रद्द करने पर आरक्षित मात्रा तुरंत उपलब्ध स्टॉक में वापस आ जाती है।",
+      },
+      {
+        heading: "2. स्वचालित वैकल्पिक बिक्री योजना",
+        body: "ऑर्डर रद्द होने पर सक्रिय स्थायी माँग और निजी स्थानीय संपर्कों के आधार पर वैकल्पिक योजना बनती है। किसान की स्वीकृति के बिना कोई नया ऑर्डर पक्का नहीं होता।",
+      },
+      {
+        heading: "3. कोई ऑनलाइन भुगतान या स्वचालित रिफंड नहीं",
+        body: "चूँकि BloomReserve कोई ऑनलाइन भुगतान एकत्र या संसाधित नहीं करता, इस प्रोटोटाइप में स्वचालित रिफंड सुविधा नहीं है। भुगतान सीधे डिलीवरी पर किसान और खरीदार के बीच होता है।",
+      },
+      {
+        heading: "4. बाहरी WhatsApp प्रस्ताव",
+        body: "WhatsApp पर साझा किए गए प्रस्ताव खरीदार के उत्तर की प्रतीक्षा में रहते हैं और उन्हें कभी भी पक्के ऑर्डर या अग्रिम भुगतान के रूप में नहीं गिना जाता।",
       },
     ],
   },

@@ -102,6 +102,9 @@ export function renderWelcome(state, ctx) {
       <nav aria-label="${esc(d.helpAndPoliciesTitle)}" class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <button type="button" data-action="nav" data-route="how-it-works" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoHowItWorks.shortLabel)}</button>
         <button type="button" data-action="nav" data-route="how-to-use" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoHowToUse.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="privacy" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoPrivacy.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="terms" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoTerms.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="cancellation-policy" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoCancellation.shortLabel)}</button>
       </nav>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <span>${esc(d.brand)} • ${esc(d.tagline)}</span>

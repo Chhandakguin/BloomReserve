@@ -123,6 +123,9 @@ export function renderSettings(state, ctx) {
       <div class="flex flex-wrap gap-2">
         <button type="button" data-action="nav" data-route="how-it-works" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoHowItWorks.shortLabel)}</button>
         <button type="button" data-action="nav" data-route="how-to-use" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoHowToUse.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="privacy" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoPrivacy.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="terms" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoTerms.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="cancellation-policy" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoCancellation.shortLabel)}</button>
       </div>
     </section>
 

@@ -74,8 +74,11 @@ const ROUTES = new Set([
   "settings",
   "how-it-works",
   "how-to-use",
+  "privacy",
+  "terms",
+  "cancellation-policy",
 ]);
-const INFO_ROUTES = new Set(["how-it-works", "how-to-use"]);
+const INFO_ROUTES = new Set(["how-it-works", "how-to-use", "privacy", "terms", "cancellation-policy"]);
 const FARMER_ONLY_ROUTES = new Set(["home", "voice", "inspect", "audit"]);
 const AUTH_REQUIRED_ROUTES = new Set(["home", "voice", "inspect", "harvests", "buyer", "audit"]);
 
@@ -781,9 +784,12 @@ function renderShell(innerHtml) {
           <span>${esc(online ? d.online : d.offline)}</span>
         </span>
         <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
-        <div class="flex flex-wrap gap-2 pt-1">
+        <div class="flex flex-wrap gap-x-3 gap-y-1 pt-1">
           <button type="button" data-action="nav" data-route="how-it-works" class="text-primary underline underline-offset-4 text-left">${esc(d.infoHowItWorks.shortLabel)}</button>
           <button type="button" data-action="nav" data-route="how-to-use" class="text-primary underline underline-offset-4 text-left">${esc(d.infoHowToUse.shortLabel)}</button>
+          <button type="button" data-action="nav" data-route="privacy" class="text-primary underline underline-offset-4 text-left">${esc(d.infoPrivacy.shortLabel)}</button>
+          <button type="button" data-action="nav" data-route="terms" class="text-primary underline underline-offset-4 text-left">${esc(d.infoTerms.shortLabel)}</button>
+          <button type="button" data-action="nav" data-route="cancellation-policy" class="text-primary underline underline-offset-4 text-left">${esc(d.infoCancellation.shortLabel)}</button>
         </div>
       </div>
     </aside>
@@ -956,6 +962,9 @@ function render() {
       break;
     case "how-it-works":
     case "how-to-use":
+    case "privacy":
+    case "terms":
+    case "cancellation-policy":
       body = renderInfoPage(state, state.route);
       break;
     default:

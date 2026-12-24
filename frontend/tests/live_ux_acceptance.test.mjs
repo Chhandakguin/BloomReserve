@@ -153,3 +153,23 @@ test("Phase E: Clarified farmer dashboard wording and order workflow guide acros
     assert.ok(buyerHtml.includes(d.orderWorkflowGuide), `${lang}: Buyer Portal explains isolated demo & payment boundary`);
   }
 });
+
+test("Phase F: All 5 multilingual information & policy pages render truthfully across EN, BN, HI without unsupported payment/refund/deletion claims", () => {
+  const routes = ["how-it-works", "how-to-use", "privacy", "terms", "cancellation-policy"];
+  const ctx = { isOnline: () => true };
+
+  for (const lang of ["en", "bn", "hi"]) {
+    const welcomeHtml = renderWelcome({ lang, session: null, busy: {}, errors: {} }, ctx);
+    const settingsHtml = renderSettings(
+      { lang, speechLang: "bn", audioEnabled: true, session: { workspace_id: "ws-pol", role: "farmer", mode: "demo" }, offlineDrafts: [], notices: {} },
+      ctx
+    );
+    for (const r of routes) {
+      assert.ok(welcomeHtml.includes(`data-route="${r}"`), `${lang}: Welcome links to ${r}`);
+      assert.ok(settingsHtml.includes(`data-route="${r}"`), `${lang}: Settings links to ${r}`);
+      const pageHtml = renderInfoPage({ lang, session: null }, r);
+      assert.ok(pageHtml.includes("<h1"), `${lang}/${r}: renders accessible heading`);
+      assert.ok(!/instant refund|credit card|UPI payment processed|production-ready/i.test(pageHtml), `${lang}/${r}: never claims unsupported payment/refund/production readiness`);
+    }
+  }
+});
