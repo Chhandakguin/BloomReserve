@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import cookie_parser
+from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.auth.dependencies import (
@@ -39,6 +40,7 @@ from app.db.session import create_session_factory, get_db, get_engine
 
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024  # 64 KiB for boundaries, headers, and small form fields
 _MAX_NON_FILE_PART_BYTES = 16 * 1024   # 16 KiB cap for non-file multipart text fields
+_REPLAY_SLICE_BYTES = 64 * 1024        # Coalesced slice size for parser & FastAPI replay
 
 _INSPECT_PATH_RE = re.compile(r"^/api/harvests/[^/]+/inspect/?$")
 _VOICE_STT_PATH_RE = re.compile(r"^/api/voice/stt-extract/?$")
@@ -66,7 +68,7 @@ _VOICE_STT_RULE = _UploadRouteRule(
 def _match_upload_rule(scope: Scope) -> _UploadRouteRule | None:
     if scope.get("type") != "http" or scope.get("method", "").upper() != "POST":
         return None
-    path = scope.get("path", "")
+    path = get_route_path(scope)
     if _VOICE_STT_PATH_RE.match(path):
         return _VOICE_STT_RULE
     if _INSPECT_PATH_RE.match(path):
@@ -218,8 +220,7 @@ class MultipartUploadGuardMiddleware:
                 )
                 return
 
-        buffered_chunks: list[bytes] = []
-        total_received = 0
+        body_buffer = bytearray()
         while True:
             message: Message = await receive()
             msg_type = message.get("type")
@@ -229,8 +230,7 @@ class MultipartUploadGuardMiddleware:
                 continue
             chunk = message.get("body", b"")
             if chunk:
-                total_received += len(chunk)
-                if total_received > max_body_bytes:
+                if len(body_buffer) + len(chunk) > max_body_bytes:
                     await _send_json_error(
                         scope,
                         receive,
@@ -242,7 +242,7 @@ class MultipartUploadGuardMiddleware:
                         ),
                     )
                     return
-                buffered_chunks.append(chunk)
+                body_buffer.extend(chunk)
             if not message.get("more_body", False):
                 break
 
@@ -252,8 +252,9 @@ class MultipartUploadGuardMiddleware:
         if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
 
             async def _bounded_stream() -> AsyncGenerator[bytes, None]:
-                for part in buffered_chunks:
-                    yield part
+                total_len = len(body_buffer)
+                for offset in range(0, total_len, _REPLAY_SLICE_BYTES):
+                    yield bytes(body_buffer[offset : offset + _REPLAY_SLICE_BYTES])
 
             parser = MultiPartParser(
                 headers,
@@ -312,19 +313,24 @@ class MultipartUploadGuardMiddleware:
                 if form is not None:
                     await form.close()
 
-        # Stage 4: Forward the already-bounded body to FastAPI without rewriting its parser.
-        chunk_iter = iter(buffered_chunks)
+        # Stage 4: Forward the bounded buffer to FastAPI in coalesced slices without rewriting its parser.
+        replay_offset = 0
+        total_len = len(body_buffer)
         body_sent = False
 
         async def _replay_receive() -> Message:
-            nonlocal body_sent
+            nonlocal replay_offset, body_sent
             if not body_sent:
-                try:
-                    next_chunk = next(chunk_iter)
-                except StopIteration:
+                if total_len == 0:
                     body_sent = True
                     return {"type": "http.request", "body": b"", "more_body": False}
-                return {"type": "http.request", "body": next_chunk, "more_body": True}
+                next_offset = min(replay_offset + _REPLAY_SLICE_BYTES, total_len)
+                slice_bytes = bytes(body_buffer[replay_offset:next_offset])
+                replay_offset = next_offset
+                more = replay_offset < total_len
+                if not more:
+                    body_sent = True
+                return {"type": "http.request", "body": slice_bytes, "more_body": more}
             return await receive()
 
         await self.app(scope, _replay_receive, send)

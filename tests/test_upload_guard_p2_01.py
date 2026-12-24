@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
 from typing import Any
 import uuid
 import wave
@@ -27,6 +28,7 @@ import wave
 from fastapi.testclient import TestClient
 from PIL import Image
 import pytest
+import starlette.formparsers as starlette_formparsers
 from starlette.formparsers import MultiPartParser
 
 from app.config import Settings
@@ -162,16 +164,19 @@ async def _invoke_asgi_upload(
     path: str,
     headers: list[tuple[bytes, bytes]],
     chunks: list[bytes],
+    root_path: str = "",
 ) -> tuple[int, dict[str, Any], int, int]:
     """Invoke ASGI app directly and return `(status, json_body, receive_calls, bytes_read)`."""
+    full_path = f"{root_path}{path}"
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": path,
-        "raw_path": path.encode("ascii"),
+        "root_path": root_path,
+        "path": full_path,
+        "raw_path": full_path.encode("ascii"),
         "query_string": b"",
         "headers": headers,
         "client": ("127.0.0.1", 12345),
@@ -241,19 +246,31 @@ def _build_test_app(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("root_path", ["", "/bloom"])
 async def test_unauthenticated_and_buyer_oversized_uploads_read_zero_body_bytes(
     monkeypatch: pytest.MonkeyPatch,
+    root_path: str,
 ) -> None:
     app, engine, stt, ext, vis, wx = _build_test_app()
     parse_calls = 0
+    spool_calls = 0
     orig_parse = MultiPartParser.parse
+    orig_spool = tempfile.SpooledTemporaryFile
 
     async def spy_parse(self: Any) -> Any:
         nonlocal parse_calls
         parse_calls += 1
         return await orig_parse(self)
 
+    def spy_spool(*args: Any, **kwargs: Any) -> Any:
+        nonlocal spool_calls
+        spool_calls += 1
+        return orig_spool(*args, **kwargs)
+
     monkeypatch.setattr(MultiPartParser, "parse", spy_parse)
+    monkeypatch.setattr(tempfile, "SpooledTemporaryFile", spy_spool)
+    if hasattr(starlette_formparsers, "SpooledTemporaryFile"):
+        monkeypatch.setattr(starlette_formparsers, "SpooledTemporaryFile", spy_spool)
 
     with TestClient(app) as client:
         farmer = client.post("/api/sessions/demo", json={"role": "farmer"}).json()
@@ -283,10 +300,14 @@ async def test_unauthenticated_and_buyer_oversized_uploads_read_zero_body_bytes(
             (b"content-length", str(len(huge_chunk) * 10).encode("ascii")),
         ]
 
-        # 1. Unauthenticated oversized uploads to BOTH endpoints -> 401 with 0 bytes read!
+        # 1. Unauthenticated oversized uploads to BOTH endpoints -> 401 with 0 bytes read & 0 spools!
         for path in ("/api/voice/stt-extract", f"/api/harvests/{lot_id}/inspect"):
             st, body, rcalls, bread = await _invoke_asgi_upload(
-                app, path=path, headers=base_headers, chunks=[huge_chunk] * 10
+                app,
+                path=path,
+                headers=base_headers,
+                chunks=[huge_chunk] * 10,
+                root_path=root_path,
             )
             assert st == 401
             assert rcalls == 0
@@ -298,24 +319,30 @@ async def test_unauthenticated_and_buyer_oversized_uploads_read_zero_body_bytes(
                 path=path,
                 headers=[(b"content-type", b"multipart/form-data; boundary=testbound")],
                 chunks=[huge_chunk] * 10,
+                root_path=root_path,
             )
             assert st_c == 401
             assert rcalls_c == 0
             assert bread_c == 0
 
-        # 2. Authenticated BUYER oversized uploads to BOTH endpoints -> 403 with 0 bytes read!
+        # 2. Authenticated BUYER oversized uploads to BOTH endpoints -> 403 with 0 bytes read & 0 spools!
         buyer_headers = base_headers + [
             (b"authorization", f"Bearer {buyer_token}".encode("ascii"))
         ]
         for path in ("/api/voice/stt-extract", f"/api/harvests/{lot_id}/inspect"):
             st_b, _, rcalls_b, bread_b = await _invoke_asgi_upload(
-                app, path=path, headers=buyer_headers, chunks=[huge_chunk] * 10
+                app,
+                path=path,
+                headers=buyer_headers,
+                chunks=[huge_chunk] * 10,
+                root_path=root_path,
             )
             assert st_b == 403
             assert rcalls_b == 0
             assert bread_b == 0
 
     assert parse_calls == 0
+    assert spool_calls == 0
     assert stt.calls == 0
     assert ext.calls == 0
     assert vis.calls == 0
@@ -324,7 +351,10 @@ async def test_unauthenticated_and_buyer_oversized_uploads_read_zero_body_bytes(
 
 
 @pytest.mark.asyncio
-async def test_authenticated_oversized_fixed_and_chunked_uploads_enforce_cumulative_cap() -> None:
+@pytest.mark.parametrize("root_path", ["", "/bloom"])
+async def test_authenticated_oversized_fixed_and_chunked_uploads_enforce_cumulative_cap(
+    root_path: str,
+) -> None:
     app, engine, stt, ext, vis, wx = _build_test_app(
         max_image_bytes=32 * 1024,
         max_audio_bytes=32 * 1024,
@@ -364,6 +394,7 @@ async def test_authenticated_oversized_fixed_and_chunked_uploads_enforce_cumulat
                     (b"content-length", str(640 * 1024).encode("ascii")),
                 ],
                 chunks=chunks_20,
+                root_path=root_path,
             )
             assert st_cl == 413
             assert rcalls_cl == 0
@@ -376,6 +407,7 @@ async def test_authenticated_oversized_fixed_and_chunked_uploads_enforce_cumulat
                 path=path,
                 headers=[auth_hdr, ct_hdr],
                 chunks=chunks_20,
+                root_path=root_path,
             )
             assert st_ch == 413
             assert rcalls_ch == 4
@@ -507,4 +539,122 @@ async def test_valid_authenticated_chunked_upload_succeeds() -> None:
         assert bread == len(raw_mp)
         assert stt.calls == 1
         assert ext.calls == 1
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_tiny_chunk_buffering_and_nonempty_root_path_extra_and_valid_uploads() -> None:
+    """Verify bounded bytearray coalescing on tiny chunks + nonempty root_path on both endpoints."""
+    # max_file_bytes = 32 KiB -> max_body_bytes = 96 KiB
+    app, engine, stt, ext, vis, wx = _build_test_app(
+        max_image_bytes=32 * 1024,
+        max_audio_bytes=32 * 1024,
+    )
+    with TestClient(app) as client:
+        farmer = client.post("/api/sessions/demo", json={"role": "farmer"}).json()
+        farmer_token = farmer["access_token"]
+        fh = {"Authorization": f"Bearer {farmer_token}"}
+        lot = client.post(
+            "/api/harvests",
+            headers=fh,
+            json={
+                "client_request_id": str(uuid.uuid4()),
+                "flower_type": "marigold",
+                "total_kg": "20.000",
+                "storage_condition": "shaded",
+                "district": "Jalpaiguri",
+                "min_acceptable_price_per_kg": "30.00",
+            },
+        ).json()
+        lot_id = lot["id"]
+
+        auth_hdr = (b"authorization", f"Bearer {farmer_token}".encode("ascii"))
+
+        # 1. Tiny 16-byte chunks streaming a valid WAV upload under root_path="/bloom" -> 200 OK
+        wav_bytes = _make_wav_bytes(duration_sec=0.5, sample_rate=8000)  # ~8 KiB
+        boundary = "tinybound1"
+        raw_voice_mp = _build_multipart_body(
+            boundary,
+            [
+                ("audio", "clip.wav", "audio/wav", wav_bytes),
+                ("include_tts_confirmation", None, None, b"false"),
+            ],
+        )
+        tiny_voice_chunks = [raw_voice_mp[i : i + 16] for i in range(0, len(raw_voice_mp), 16)]
+        assert len(tiny_voice_chunks) > 400
+        st_v, body_v, rcalls_v, bread_v = await _invoke_asgi_upload(
+            app,
+            path="/api/voice/stt-extract",
+            root_path="/bloom",
+            headers=[
+                auth_hdr,
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+            ],
+            chunks=tiny_voice_chunks,
+        )
+        assert st_v == 200
+        assert body_v["persisted"] is False
+        assert rcalls_v == len(tiny_voice_chunks)
+        assert bread_v == len(raw_voice_mp)
+        assert stt.calls == 1 and ext.calls == 1
+
+        # 2. Tiny 16-byte chunks streaming a valid JPEG upload under root_path="/bloom" -> 200 OK
+        jpg_bytes = _make_jpeg_bytes()
+        raw_img_mp = _build_multipart_body(
+            boundary,
+            [("image", "flower.jpg", "image/jpeg", jpg_bytes)],
+        )
+        tiny_img_chunks = [raw_img_mp[i : i + 16] for i in range(0, len(raw_img_mp), 16)]
+        st_i, body_i, _, _ = await _invoke_asgi_upload(
+            app,
+            path=f"/api/harvests/{lot_id}/inspect",
+            root_path="/bloom",
+            headers=[
+                auth_hdr,
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+            ],
+            chunks=tiny_img_chunks,
+        )
+        assert st_i == 200
+        assert body_i["observed_condition"] == "fresh"
+        assert vis.calls == 1 and wx.calls == 1
+
+        # 3. Extra file under nonempty root_path="/bloom" -> 422 with zero extra provider calls
+        raw_extra_mp = _build_multipart_body(
+            boundary,
+            [
+                ("image", "flower.jpg", "image/jpeg", jpg_bytes),
+                ("extra", "junk.bin", "application/octet-stream", b"junk" * 50),
+            ],
+        )
+        st_ex, _, _, _ = await _invoke_asgi_upload(
+            app,
+            path=f"/api/harvests/{lot_id}/inspect",
+            root_path="/bloom",
+            headers=[
+                auth_hdr,
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+            ],
+            chunks=[raw_extra_mp],
+        )
+        assert st_ex == 422
+        assert vis.calls == 1 and wx.calls == 1
+
+        # 4. Tiny 64-byte chunks exceeding max_body_bytes (96 KiB = 1536 chunks) -> 413 immediately on chunk 1537
+        tiny_oversized = [b"Z" * 64] * 2000  # 128 KiB total
+        st_ov, _, rcalls_ov, bread_ov = await _invoke_asgi_upload(
+            app,
+            path="/api/voice/stt-extract",
+            root_path="/bloom",
+            headers=[
+                auth_hdr,
+                (b"content-type", f"multipart/form-data; boundary={boundary}".encode("ascii")),
+            ],
+            chunks=tiny_oversized,
+        )
+        assert st_ov == 413
+        assert rcalls_ov == 1537
+        assert bread_ov == 1537 * 64
+        assert stt.calls == 1 and ext.calls == 1
+
     engine.dispose()
