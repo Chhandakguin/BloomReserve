@@ -31,13 +31,14 @@ def get_app_settings(request: Request) -> Settings:
     return settings if settings is not None else get_settings()
 
 
-def _extract_raw_token(request: Request, cookie_name: str) -> str:
-    """Extract signed token from `Authorization: Bearer <token>` or HttpOnly cookie.
+def extract_raw_token_from_values(
+    auth_header: str | None, cookie_token: str | None
+) -> str:
+    """Extract signed token from raw `Authorization` header or session cookie value.
 
     If an `Authorization` header is present, it must use the `Bearer` scheme;
     malformed headers fail closed rather than falling back to cookies.
     """
-    auth_header = request.headers.get("authorization")
     if auth_header is not None:
         parts = auth_header.strip().split(" ", 1)
         if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
@@ -48,7 +49,6 @@ def _extract_raw_token(request: Request, cookie_name: str) -> str:
             )
         return parts[1].strip()
 
-    cookie_token = request.cookies.get(cookie_name)
     if cookie_token:
         return cookie_token.strip()
 
@@ -59,13 +59,21 @@ def _extract_raw_token(request: Request, cookie_name: str) -> str:
     )
 
 
-def get_current_session(
-    request: Request,
-    db: Session = Depends(get_db),
-    settings: Settings = Depends(get_app_settings),
+def _extract_raw_token(request: Request, cookie_name: str) -> str:
+    """Extract signed token from `Authorization: Bearer <token>` or HttpOnly cookie."""
+    return extract_raw_token_from_values(
+        request.headers.get("authorization"),
+        request.cookies.get(cookie_name),
+    )
+
+
+def verify_session_with_workspace(
+    raw_token: str,
+    *,
+    settings: Settings,
+    db: Session,
 ) -> SessionContext:
-    """Verify the signed session token and confirm the backing workspace exists."""
-    raw_token = _extract_raw_token(request, settings.session_cookie_name)
+    """Verify HMAC-SHA256 session token and confirm its backing workspace exists."""
     try:
         session_ctx = verify_session_token(
             raw_token,
@@ -93,6 +101,16 @@ def get_current_session(
         )
 
     return session_ctx
+
+
+def get_current_session(
+    request: Request,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> SessionContext:
+    """Verify the signed session token and confirm the backing workspace exists."""
+    raw_token = _extract_raw_token(request, settings.session_cookie_name)
+    return verify_session_with_workspace(raw_token, settings=settings, db=db)
 
 
 def require_role(*allowed_roles: SessionRole) -> Callable[..., SessionContext]:
