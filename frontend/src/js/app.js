@@ -396,13 +396,8 @@ function navigate(route, { pushHash = true } = {}) {
   window.scrollTo({ top: 0, behavior: "auto" });
 }
 
-function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
-  sessionGeneration += 1;
+function cancelActiveRecorder() {
   recordingReqSeq += 1;
-  workspaceReqSeq += 1;
-  voiceReqSeq += 1;
-  inspectReqSeq += 1;
-  buyerReqSeq += 1;
   activeRecorderContext = null;
   if (activeRecorder) {
     try {
@@ -414,6 +409,15 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   }
   state.voiceRecording = false;
   state.voiceSeconds = 0;
+}
+
+function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
+  sessionGeneration += 1;
+  workspaceReqSeq += 1;
+  voiceReqSeq += 1;
+  inspectReqSeq += 1;
+  buyerReqSeq += 1;
+  cancelActiveRecorder();
   if (state.inspectImage && state.inspectImage.previewUrl) {
     try {
       URL.revokeObjectURL(state.inspectImage.previewUrl);
@@ -807,15 +811,7 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
 
 async function handleVoiceStart() {
   if (!state.session || state.session.role !== "farmer") return;
-  if (activeRecorder) {
-    try {
-      activeRecorder.cancel();
-    } catch {
-      // Ignore cleanup errors.
-    }
-    activeRecorder = null;
-  }
-  activeRecorderContext = null;
+  cancelActiveRecorder();
   // P3-03 / P3-04: Capture verified identity, session generation, and recording/voice sequence
   // before requesting microphone permission.
   const recSeq = ++recordingReqSeq;
@@ -940,6 +936,8 @@ async function handleVoiceUpload(blob, filename) {
         state.session.role === "farmer" &&
         state.session.role === capturedRole &&
         String(state.session.workspace_id) === String(wsId) &&
+        !state.busy.harvestSave &&
+        !state.pendingHarvestSubmission &&
         state.harvestForm &&
         String(state.harvestForm.client_request_id) === String(capturedDraftId)
     );
@@ -1082,6 +1080,9 @@ async function handleHarvestSubmit(ev) {
     min_acceptable_price_per_kg: String(f.min_acceptable_price_per_kg).trim(),
     fallback_net_per_kg: String(f.fallback_net_per_kg === "" ? "0.00" : f.fallback_net_per_kg).trim(),
   };
+  // P3-04: Manual submission takes precedence — invalidate pending extraction without changing UUID.
+  voiceReqSeq += 1;
+  state.busy.voice = false;
   await submitHarvestPayload(payload);
 }
 
@@ -1107,6 +1108,8 @@ async function handleSaveDraftOffline() {
     });
     await refreshDrafts();
     voiceReqSeq += 1;
+    cancelActiveRecorder();
+    state.busy.voice = false;
     state.editingDraftId = null;
     state.harvestForm = blankHarvestForm();
     state.notices.harvestForm = d.draftSavedMsg;
@@ -1782,7 +1785,7 @@ appEl.addEventListener("click", async (ev) => {
       break;
     case "new-harvest-form":
       voiceReqSeq += 1;
-      recordingReqSeq += 1;
+      cancelActiveRecorder();
       state.busy.voice = false;
       state.harvestForm = blankHarvestForm();
       state.editingDraftId = null;
@@ -1805,7 +1808,7 @@ appEl.addEventListener("click", async (ev) => {
       );
       if (draft) {
         voiceReqSeq += 1;
-        recordingReqSeq += 1;
+        cancelActiveRecorder();
         state.busy.voice = false;
         state.voiceResult = null;
         state.errors.voice = null;

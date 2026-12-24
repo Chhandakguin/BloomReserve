@@ -280,3 +280,180 @@ test("P3-04: Hold extraction for draft A -> create draft B (20 kg) -> release A 
   assert.equal(submittedPayload.district, "Ranaghat");
   assert.equal(submittedPayload.min_acceptable_price_per_kg, "50.00");
 });
+
+test("P3-04 (Manual precedence): Hold 93 kg extraction -> manually submit 20 kg @ ₹24/kg -> lost response -> release 93 kg -> locked UI & retry keep 20 kg @ ₹24/kg + UUID", async () => {
+  const extractDeferred = deferred();
+  const idbBacking = new Map();
+  let harvestPosts = 0;
+  const postedPayloads = [];
+
+  // Minimal IndexedDB mock for ambiguous submission persistence
+  globalThis.indexedDB = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          close: () => {},
+          transaction(_n, mode) {
+            const tx = { oncomplete: null, onerror: null };
+            const store = {
+              put(rec) {
+                idbBacking.set(rec.client_request_id, structuredClone(rec));
+                queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+              },
+              get(key) {
+                const r = { result: idbBacking.has(key) ? structuredClone(idbBacking.get(key)) : undefined, onsuccess: null };
+                queueMicrotask(() => {
+                  if (r.onsuccess) r.onsuccess();
+                  if (mode === "readwrite") queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+                });
+                return r;
+              },
+              getAll() {
+                const r = { result: Array.from(idbBacking.values()).map((v) => structuredClone(v)), onsuccess: null };
+                queueMicrotask(() => r.onsuccess && r.onsuccess());
+                return r;
+              },
+              delete(key) {
+                idbBacking.delete(key);
+              },
+            };
+            tx.objectStore = () => store;
+            return tx;
+          },
+        };
+        req.result = db;
+        if (req.onupgradeneeded) req.onupgradeneeded();
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+
+  const env = await bootVoiceApp({
+    getUserMediaImpl: async () => ({ getTracks: () => [] }),
+    MediaRecorderCtor: class { static isTypeSupported() { return true; } },
+    fetchImpl: async (url, opts = {}) => {
+      const method = (opts.method || "GET").toUpperCase();
+      if (url === "/api/sessions/me") {
+        return jsonResponse({ workspace_id: "ws-manual-prec", role: "farmer", mode: "demo" });
+      }
+      if (url === "/api/harvests" && method === "GET") return jsonResponse([]);
+      if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+      if (url === "/api/voice/stt-extract" && method === "POST") {
+        return extractDeferred.promise;
+      }
+      if (url === "/api/harvests" && method === "POST") {
+        harvestPosts += 1;
+        const body = JSON.parse(opts.body);
+        postedPayloads.push(body);
+        if (harvestPosts === 1) throw new TypeError("Failed to fetch");
+        return jsonResponse({ id: "lot-manual-ok", ...body, version: 1 }, 201);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    },
+  });
+  globalThis.window.indexedDB = globalThis.indexedDB;
+
+  // 1. Start extraction (held with 93 kg)
+  const blob = new Blob(["RIFF-93"], { type: "audio/wav" });
+  blob.name = "held93.wav";
+  env.getVoiceFile().triggerFile(blob);
+  await flush(6);
+  const originalUuid = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  assert.ok(originalUuid);
+
+  // 2. Farmer manually fills 20 kg at ₹24/kg on the same form and submits -> lost response!
+  env.getHarvestForm().setField("total_kg", "20");
+  env.getHarvestForm().setField("district", "Panskura");
+  env.getHarvestForm().setField("min_acceptable_price_per_kg", "24");
+  env.getHarvestForm().submit();
+  await flush(16);
+
+  assert.equal(harvestPosts, 1);
+  assert.equal(postedPayloads[0].client_request_id, originalUuid);
+  assert.equal(postedPayloads[0].total_kg, "20");
+  assert.equal(postedPayloads[0].min_acceptable_price_per_kg, "24");
+  assert.ok(env.appEl.innerHTML.includes("Retry Exact Submission"));
+
+  // 3. Release delayed extraction containing 93 kg at ₹88/kg -> MUST be ignored!
+  extractDeferred.resolve(
+    jsonResponse({
+      stt_provider: "gnani",
+      detected_language: "bn",
+      transcript: "93 kg marigold 88 taka",
+      draft: {
+        flower_type: "marigold",
+        total_kg: "93",
+        storage_condition: "shaded",
+        district: "Howrah",
+        min_acceptable_price_per_kg: "88.00",
+      },
+      missing_required_fields: [],
+      ambiguity_flags: [],
+    })
+  );
+  await flush(14);
+
+  // 4. Locked UI must STILL display 20 kg at ₹24/kg (never 93 kg or ₹88)
+  assert.ok(env.appEl.innerHTML.includes('value="20"'), "Locked UI must still display 20 kg");
+  assert.ok(env.appEl.innerHTML.includes('value="24"'), "Locked UI must still display ₹24/kg");
+  assert.ok(!env.appEl.innerHTML.includes('value="93"'), "Delayed 93 kg must not overwrite locked retry UI");
+  assert.ok(!env.appEl.innerHTML.includes("93 kg marigold 88 taka"), "Delayed transcript must be discarded");
+
+  // 5. Retry exact submission -> sends identical original payload and UUID
+  env.getHarvestForm().submit();
+  await flush(16);
+  assert.equal(harvestPosts, 2);
+  assert.deepEqual(postedPayloads[1], postedPayloads[0], "Retry must send identical original payload and UUID");
+});
+
+test("P3-04 (Cleanup): Clicking New Harvest immediately stops capture and resets recording indicator", async () => {
+  let trackStopped = false;
+  let recorderStopped = false;
+
+  class ActiveMediaRecorder {
+    static isTypeSupported() {
+      return true;
+    }
+    constructor() {
+      this.state = "inactive";
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      recorderStopped = true;
+      this.state = "inactive";
+    }
+  }
+
+  const env = await bootVoiceApp({
+    getUserMediaImpl: async () => ({
+      getTracks: () => [{ stop() { trackStopped = true; } }],
+    }),
+    MediaRecorderCtor: ActiveMediaRecorder,
+    fetchImpl: async (url) => {
+      if (url === "/api/sessions/me") {
+        return jsonResponse({ workspace_id: "ws-rec-reset", role: "farmer", mode: "demo" });
+      }
+      if (url === "/api/harvests" || url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  // 1. Start recording -> recording indicator visible
+  env.appEl.dispatchClick("voice-start");
+  await flush(10);
+  assert.ok(env.appEl.innerHTML.includes('data-action="voice-stop"'), "Recording indicator should be active");
+
+  // 2. Click New Harvest -> immediately stops capture & resets recording indicator
+  env.appEl.dispatchClick("new-harvest-form");
+  await flush(6);
+  assert.equal(trackStopped, true, "Active media track must be stopped immediately");
+  assert.equal(recorderStopped, true, "Active MediaRecorder must be stopped immediately");
+  assert.ok(!env.appEl.innerHTML.includes('data-action="voice-stop"'), "Recording indicator must reset immediately");
+  assert.ok(env.appEl.innerHTML.includes('data-action="voice-start"'), "Tap to Record button restored immediately");
+});

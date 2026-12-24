@@ -12,11 +12,11 @@ export function renderVoice(state) {
   if (!state.session || state.session.role !== "farmer") {
     return `<section class="rounded-xl bg-surface-container p-6 font-body text-body-md text-on-surface">${esc(d.sessionExpiredBanner)}</section>`;
   }
-  const f = state.harvestForm;
+  const ambiguous = state.pendingHarvestSubmission;
+  const f = ambiguous?.submitted_payload ?? state.harvestForm;
   const vr = state.voiceResult;
   const recActive = state.voiceRecording;
   const hasMic = canRecordAudio();
-  const ambiguous = state.pendingHarvestSubmission;
   const lockAttr = ambiguous ? "disabled" : "";
 
   return `<div class="flex flex-col gap-6">
@@ -218,8 +218,8 @@ export function renderVoice(state) {
         </div>
       </form>
       ${
-        state.harvestForm.client_request_id
-          ? `<p class="font-label text-label-sm text-on-surface-variant">Idempotency ID: <code class="tabular-nums">${esc(state.harvestForm.client_request_id)}</code></p>`
+        f.client_request_id
+          ? `<p class="font-label text-label-sm text-on-surface-variant">Idempotency ID: <code class="tabular-nums">${esc(f.client_request_id)}</code></p>`
           : ""
       }
     </section>
