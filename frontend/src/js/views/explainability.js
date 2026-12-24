@@ -153,19 +153,43 @@ function renderAuditBody(state, prop, trace, d, policy) {
                  const qtyText = fields.quantityKg !== null ? fmtKg(fields.quantityKg) : d.unavailable;
                  const priceText = fields.unitPriceInr !== null ? `${fmtInr(fields.unitPriceInr)}/kg` : d.unavailable;
                  const netText = fields.netInr !== null ? fmtInr(fields.netInr) : d.unavailable;
-                 return `<div class="rounded-lg bg-surface p-3 flex flex-wrap items-center justify-between gap-2 font-label text-label-sm">
-                   <div>
-                     <span class="font-semibold text-on-surface block">${esc(fields.buyerName || d.unavailable)}</span>
-                     <span class="text-on-surface-variant">${esc(d[labelKey] || labelKey)}</span>
+                 const isExternalOffer =
+                   !policy.isHistorical &&
+                   !policy.suppressDetails &&
+                   (fields.buyerType === "external_farmer_contact" ||
+                     fields.revenueClassification === "unconfirmed_external_offer");
+                 return `<div class="rounded-lg bg-surface p-3 flex flex-col gap-2 font-label text-label-sm">
+                   <div class="flex flex-wrap items-center justify-between gap-2">
+                     <div>
+                       <span class="font-semibold text-on-surface block">${esc(fields.buyerName || d.unavailable)}</span>
+                       <span class="text-on-surface-variant">${esc(d[labelKey] || labelKey)}</span>
+                     </div>
+                     <div class="text-right tabular-nums">
+                       <span class="font-semibold ${policy.isHistorical ? "text-on-surface-variant" : "text-primary"} block">${esc(qtyText)} @ ${esc(priceText)}</span>
+                       <span class="text-on-surface-variant">${esc(d.netLabel)} ${esc(netText)}</span>
+                     </div>
                    </div>
-                   <div class="text-right tabular-nums">
-                     <span class="font-semibold ${policy.isHistorical ? "text-on-surface-variant" : "text-primary"} block">${esc(qtyText)} @ ${esc(priceText)}</span>
-                     <span class="text-on-surface-variant">${esc(d.netLabel)} ${esc(netText)}</span>
-                   </div>
+                   ${
+                     isExternalOffer && a.buyer_id
+                       ? `<div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-outline/15">
+                            <span class="text-on-surface-variant">${esc(d.unconfirmedExternal)}</span>
+                            <button type="button" data-action="share-whatsapp" data-proposal-id="${esc(prop.id)}" data-buyer-id="${esc(a.buyer_id)}"
+                              class="min-h-[48px] px-3.5 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm">
+                              ${esc(d.shareWhatsAppBtn)}
+                            </button>
+                          </div>`
+                       : ""
+                   }
                  </div>`;
                })
                .join("")}
            </div>`
+    }
+
+    ${
+      state.notices && state.notices.whatsapp
+        ? `<div role="status" class="rounded-md bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-2.5 font-label text-label-sm">${esc(state.notices.whatsapp)}</div>`
+        : ""
     }
 
     ${policy.suppressDetails ? "" : `<details class="rounded-lg bg-surface p-3 mt-1">

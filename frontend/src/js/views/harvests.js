@@ -9,6 +9,7 @@ import {
   fmtTime,
   orderBadgeClass,
   riskBadgeClass,
+  toLocalDatetimeInputValue,
 } from "../format.js";
 import { getDict, tFlower, tOrderStatus, tRisk, tStorage } from "../i18n.js";
 import { icons } from "../icons.js";
@@ -21,6 +22,12 @@ export function renderHarvestsOrders(state) {
   const orders = state.orders || [];
   const buyersById = Object.fromEntries((state.buyers || []).map((b) => [b.id, b]));
   const lotsById = Object.fromEntries(lots.map((l) => [l.id, l]));
+  const isFarmer = Boolean(state.session && state.session.role === "farmer");
+  const externalContacts = isFarmer
+    ? (state.buyers || []).filter((b) => b.buyer_type === "external_farmer_contact")
+    : [];
+  const defaultDeadline = toLocalDatetimeInputValue(new Date(Date.now() + 6 * 3600 * 1000));
+  const defaultExpiry = toLocalDatetimeInputValue(new Date(Date.now() + 4 * 3600 * 1000));
 
   return `<div class="flex flex-col gap-5">
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline/20 pb-3">
@@ -82,6 +89,90 @@ export function renderHarvestsOrders(state) {
                     <button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-4 rounded-md border border-outline/30 bg-surface-container text-on-surface font-label text-label-md self-start inline-flex items-center gap-1.5">
                       ${icons.mic("w-4 h-4")}<span>${esc(d.addHarvest)}</span>
                     </button>`
+             }
+             ${
+               isFarmer
+                 ? `<section class="border-t border-outline/20 pt-5 flex flex-col gap-4">
+                      <div>
+                        <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-primary">${esc(d.externalContactsTitle)} (${externalContacts.length})</h2>
+                        <p class="font-label text-label-sm text-on-surface-variant">${esc(d.externalContactsSub)}</p>
+                      </div>
+                      ${
+                        state.notices.externalContact
+                          ? `<div role="status" class="rounded-lg bg-risk-low-container text-on-risk-low-container border border-risk-low p-3 font-label text-label-sm">${esc(state.notices.externalContact)}</div>`
+                          : ""
+                      }
+                      ${
+                        state.errors.externalContact
+                          ? `<div role="alert" class="rounded-lg bg-risk-high-container text-on-risk-high-container border border-risk-high p-3 font-label text-label-sm">${esc(state.errors.externalContact)}</div>`
+                          : ""
+                      }
+                      ${
+                        externalContacts.length === 0
+                          ? `<p class="font-label text-label-sm text-on-surface-variant">${esc(d.noExternalContacts)}</p>`
+                          : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                               ${externalContacts
+                                 .map(
+                                   (c) => `<div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1 font-label text-label-sm">
+                                     <div class="flex items-center justify-between gap-2">
+                                       <span class="font-semibold text-on-surface">${esc(c.name)}</span>
+                                       <span class="text-on-surface-variant">${esc(tFlower(state.lang, c.flower_type))}</span>
+                                     </div>
+                                     <span class="text-on-surface-variant tabular-nums">${esc(c.phone || "—")} • ${esc(fmtInr(c.price_per_kg))}/kg • ${esc(fmtKg(c.remaining_capacity_kg))}</span>
+                                   </div>`
+                                 )
+                                 .join("")}
+                             </div>`
+                      }
+                      <details class="rounded-xl bg-surface-container p-4">
+                        <summary class="font-label text-label-md font-semibold text-primary cursor-pointer min-h-[48px] flex items-center">${esc(d.addExternalContact)}</summary>
+                        <form id="external-contact-form" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3" novalidate>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.buyerName)} *</span>
+                            <input name="name" type="text" required placeholder="Contai Local Trader" class="w-full">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.contactPhone)} *</span>
+                            <input name="phone" type="tel" required placeholder="9876543210" class="w-full tabular-nums">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.flowerType)}</span>
+                            <select name="flower_type" class="w-full">
+                              ${["marigold", "rose", "tuberose", "jasmine", "other"]
+                                .map((ft) => `<option value="${ft}">${esc(tFlower(state.lang, ft))}</option>`)
+                                .join("")}
+                            </select>
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.maxCap)} *</span>
+                            <input name="max_capacity_kg" type="number" step="0.001" min="0.001" required value="30" class="w-full tabular-nums">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.offerPrice)} *</span>
+                            <input name="price_per_kg" type="number" step="0.01" min="0" required value="42.00" class="w-full tabular-nums">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.fixedTrip)}</span>
+                            <input name="fixed_trip_cost" type="number" step="0.01" min="0" value="50.00" class="w-full tabular-nums">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.deadlineAt)}</span>
+                            <input name="deadline_at" type="datetime-local" required value="${esc(defaultDeadline)}" class="w-full">
+                          </label>
+                          <label class="flex flex-col gap-1">
+                            <span class="font-label text-label-sm text-on-surface">${esc(d.expiresAt)}</span>
+                            <input name="expires_at" type="datetime-local" required value="${esc(defaultExpiry)}" class="w-full">
+                          </label>
+                          <div class="sm:col-span-2">
+                            <button type="submit" ${state.busy.externalContact ? "disabled" : ""}
+                              class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md disabled:opacity-60">
+                              ${esc(d.addExternalContact)}
+                            </button>
+                          </div>
+                        </form>
+                      </details>
+                    </section>`
+                 : ""
              }
            </section>`
         : `<section class="flex flex-col gap-4">

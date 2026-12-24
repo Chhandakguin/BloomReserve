@@ -33,6 +33,10 @@ import {
   savePrefs,
 } from "./store.js";
 import {
+  buildExternalContactPayload,
+  buildWhatsAppOfferLink,
+} from "./external_contacts.js";
+import {
   computeOrderLimits,
   formatStructuredOrderConflict,
   isBuyerEligibleForLot,
@@ -873,6 +877,11 @@ function bindDynamicInputs() {
   const galleryInput = document.getElementById("inspect-gallery-input");
   if (galleryInput) galleryInput.addEventListener("change", handleInspectFilePick);
 
+  const externalContactForm = document.getElementById("external-contact-form");
+  if (externalContactForm) {
+    externalContactForm.addEventListener("submit", handleExternalContactCreate);
+  }
+
   const buyerCreateForm = document.getElementById("buyer-create-form");
   if (buyerCreateForm) {
     const syncBuyerCreate = (ev) => {
@@ -1480,6 +1489,71 @@ async function handleRunInspection() {
       render();
     }
   }
+}
+
+async function handleExternalContactCreate(ev) {
+  ev.preventDefault();
+  if (!state.session || state.session.role !== "farmer") return;
+  const d = getDict(state.lang);
+  const fd = new FormData(ev.currentTarget);
+  const built = buildExternalContactPayload({
+    name: fd.get("name"),
+    phone: fd.get("phone"),
+    flower_type: fd.get("flower_type"),
+    max_capacity_kg: fd.get("max_capacity_kg"),
+    price_per_kg: fd.get("price_per_kg"),
+    variable_cost_per_kg: fd.get("variable_cost_per_kg") || "0.00",
+    fixed_trip_cost: fd.get("fixed_trip_cost") || "0.00",
+    deadline_at: fd.get("deadline_at"),
+    expires_at: fd.get("expires_at"),
+  });
+  if (!built.ok) {
+    state.errors.externalContact = built.error;
+    state.notices.externalContact = null;
+    render();
+    return;
+  }
+  state.busy.externalContact = true;
+  state.errors.externalContact = null;
+  state.notices.externalContact = null;
+  render();
+  try {
+    await api.createBuyer(built.payload);
+    state.notices.externalContact = d.externalContactSaved;
+    await loadWorkspaceData();
+  } catch (err) {
+    state.errors.externalContact = err.message || "Could not save local buyer contact.";
+  } finally {
+    state.busy.externalContact = false;
+    render();
+  }
+}
+
+function handleShareWhatsApp(proposalId, buyerId) {
+  if (!state.session || state.session.role !== "farmer") return;
+  const d = getDict(state.lang);
+  const policy = deriveRecoveryUiPolicy(state, state.selectedLotId);
+  const prop = policy.proposal;
+  if (!prop || String(prop.id) !== String(proposalId) || policy.isHistorical || policy.suppressDetails) {
+    return;
+  }
+  const alloc = (prop.allocations_json || []).find((a) => String(a.buyer_id) === String(buyerId));
+  const buyer = (state.buyers || []).find(
+    (b) => String(b.id) === String(buyerId) && b.buyer_type === "external_farmer_contact"
+  );
+  const lot = (state.harvests || []).find((l) => String(l.id) === String(prop.harvest_lot_id));
+  const share = buildWhatsAppOfferLink({ buyer, allocation: alloc, lot, lang: state.lang });
+  if (!share) {
+    state.notices.whatsapp = d.whatsappPhoneMissing;
+    render();
+    return;
+  }
+  // Open wa.me ONLY after explicit farmer click; never confirms revenue or alters orders.
+  if (typeof window.open === "function") {
+    window.open(share.url, "_blank", "noopener,noreferrer");
+  }
+  state.notices.whatsapp = d.whatsappSharedNotice;
+  render();
 }
 
 async function handleBuyerCreate(ev) {
@@ -2213,6 +2287,9 @@ appEl.addEventListener("click", async (ev) => {
       break;
     case "play-tts":
       await handlePlayTts(btn.getAttribute("data-proposal-id"), btn.getAttribute("data-tts-lang") || "bn-IN");
+      break;
+    case "share-whatsapp":
+      handleShareWhatsApp(btn.getAttribute("data-proposal-id"), btn.getAttribute("data-buyer-id"));
       break;
     case "verify-session": {
       const prevWsId = state.session ? state.session.workspace_id : null;
