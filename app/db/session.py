@@ -29,6 +29,52 @@ _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPABASE_RESTRICTED_ROLES = ("anon", "authenticated")
 
 
+class _SharedMemorySQLiteConnection(sqlite3.Connection):
+    """SQLite connection subclass for named shared in-memory engines.
+
+    Coordinates reader and writer transactions with an engine-scoped RLock so
+    concurrent connections never hit SQLite shared-cache `SQLITE_LOCKED` table
+    errors, while guaranteeing the lock is released strictly AFTER DBAPI
+    `commit()`, `rollback()`, or `close()` finishes (even on exceptions).
+    """
+
+    _tx_lock: threading.RLock | None = None
+    _lock_depth: int = 0
+
+    def acquire_tx_lock(self) -> None:
+        lock = self._tx_lock
+        if lock is not None:
+            lock.acquire()
+            self._lock_depth += 1
+
+    def release_tx_locks(self) -> None:
+        lock = self._tx_lock
+        if lock is None:
+            self._lock_depth = 0
+            return
+        while self._lock_depth > 0:
+            self._lock_depth -= 1
+            lock.release()
+
+    def commit(self) -> None:
+        try:
+            super().commit()
+        finally:
+            self.release_tx_locks()
+
+    def rollback(self) -> None:
+        try:
+            super().rollback()
+        finally:
+            self.release_tx_locks()
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self.release_tx_locks()
+
+
 def _is_sqlite_url(database_url: str) -> bool:
     return database_url.startswith("sqlite:")
 
@@ -72,25 +118,38 @@ def create_db_engine(
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
     anchor_conn: sqlite3.Connection | None = None
+    tx_lock: threading.RLock | None = None
     is_sqlite = _is_sqlite_url(url)
     is_memory = is_sqlite and _is_sqlite_memory_url(url)
 
     if is_sqlite:
         if is_memory:
             # Give concurrent sessions independent connections to a named shared
-            # in-memory SQLite database instead of sharing one StaticPool connection.
+            # in-memory SQLite database instead of sharing one StaticPool connection,
+            # coordinated via a single engine-scoped transaction lock for both
+            # readers and writers.
             mem_name = f"br_mem_{uuid.uuid4().hex}"
             shared_uri = f"file:{mem_name}?mode=memory&cache=shared"
+            tx_lock = threading.RLock()
 
-            def _connect_shared_memory() -> sqlite3.Connection:
-                return sqlite3.connect(
+            def _connect_shared_memory() -> _SharedMemorySQLiteConnection:
+                conn = sqlite3.connect(
                     shared_uri,
                     uri=True,
                     check_same_thread=False,
                     timeout=10.0,
+                    factory=_SharedMemorySQLiteConnection,
                 )
+                conn._tx_lock = tx_lock
+                conn._lock_depth = 0
+                return conn
 
-            anchor_conn = _connect_shared_memory()
+            anchor_conn = sqlite3.connect(
+                shared_uri,
+                uri=True,
+                check_same_thread=False,
+                timeout=10.0,
+            )
             engine_kwargs["creator"] = _connect_shared_memory
             engine_kwargs["poolclass"] = QueuePool
             if pool_size is not None:
@@ -113,11 +172,29 @@ def create_db_engine(
     setattr(engine, "_bloomreserve_schema", target_schema)
 
     if is_sqlite:
-        if is_memory and anchor_conn is not None:
+        if is_memory and anchor_conn is not None and tx_lock is not None:
             setattr(engine, "_bloomreserve_sqlite_shared_memory", True)
-            setattr(engine, "_bloomreserve_write_lock", threading.RLock())
+            setattr(engine, "_bloomreserve_tx_lock", tx_lock)
             setattr(engine, "_bloomreserve_anchor_conn", anchor_conn)
             finalizer = weakref.finalize(engine, anchor_conn.close)
+
+            @event.listens_for(engine, "begin")
+            def _acquire_shared_memory_tx_lock(conn: Any) -> None:
+                dbapi_conn = conn.connection.dbapi_connection
+                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
+                    dbapi_conn.acquire_tx_lock()
+
+            @event.listens_for(engine, "checkin")
+            def _release_on_checkin(dbapi_conn: Any, _conn_rec: Any) -> None:
+                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
+                    dbapi_conn.release_tx_locks()
+
+            @event.listens_for(engine, "invalidate")
+            def _release_on_invalidate(
+                dbapi_conn: Any, _conn_rec: Any, _exc: Any
+            ) -> None:
+                if isinstance(dbapi_conn, _SharedMemorySQLiteConnection):
+                    dbapi_conn.release_tx_locks()
 
             @event.listens_for(engine, "engine_disposed")
             def _close_memory_anchor(_eng: Engine) -> None:

@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any, TypeVar
 
 from sqlalchemy import Select
@@ -47,14 +47,11 @@ def for_update_query(stmt: Select[T], db: Session) -> Select[T]:
 @contextmanager
 def atomic_write_transaction(db: Session) -> Iterator[Session]:
     """Execute a block inside an atomic write lock, rolling back on any unhandled exception."""
-    write_lock = getattr(db.get_bind(), "_bloomreserve_write_lock", None)
-    guard = write_lock if write_lock is not None else nullcontext()
-    with guard:
-        begin_atomic_write(db)
-        try:
-            yield db
-            db.commit()
-        except Exception:
-            if db.in_transaction():
-                db.rollback()
-            raise
+    begin_atomic_write(db)
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        if db.in_transaction():
+            db.rollback()
+        raise
