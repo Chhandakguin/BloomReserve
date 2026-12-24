@@ -26,6 +26,7 @@ from app.db.session import (
     get_engine,
     get_session_factory,
     init_db,
+    parse_and_validate_database_url,
 )
 
 __all__ = [
@@ -52,5 +53,6 @@ __all__ = [
     "get_engine",
     "get_session_factory",
     "init_db",
+    "parse_and_validate_database_url",
     "utcnow",
 ]

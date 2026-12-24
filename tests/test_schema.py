@@ -850,3 +850,72 @@ def test_overlapping_file_sqlite_wal_sessions_preserve_committed_writes() -> Non
                 assert count == 5
         finally:
             engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "unsupported_url",
+    [
+        # Codex exact URI reproduction (shared-cache in-memory bypass)
+        "sqlite:///file:memdb1?mode=memory&cache=shared&uri=true",
+        "sqlite:///file:memdb1?mode=memory&cache=shared",
+        "sqlite:///file:memdb1",
+        "sqlite:////file:memdb1",
+        "sqlite:///:memory:?cache=shared",
+        "sqlite:///./test.db?uri=true",
+        "sqlite:///:MEMORY:",
+        "sqlite:///",
+        "sqlite://localhost/test.db",
+        "sqlite+pysqlite:///:memory:",
+        "sqlite+pysqlite:///./test.db",
+        "sqlite+aiosqlite:///./test.db",
+        "postgresql+asyncpg://user:secret-pw-should-not-leak@localhost:5432/postgres",
+        "postgresql+psycopg2://user:secret-pw-should-not-leak@localhost:5432/postgres",
+        "mysql+pymysql://user:secret-pw-should-not-leak@localhost:3306/db",
+        "",
+        "not-a-valid-url",
+    ],
+)
+def test_strict_database_url_validation_rejects_unsupported_uris_and_drivers(
+    unsupported_url: str,
+) -> None:
+    """Reject alternative SQLite URIs, query params, and unsupported drivers before engine creation."""
+    with pytest.raises(ValueError) as exc_info:
+        create_db_engine(unsupported_url)
+    assert "secret-pw-should-not-leak" not in str(exc_info.value)
+
+
+def test_strict_database_url_validation_accepts_documented_boundaries() -> None:
+    """Verify all documented SQLite and PostgreSQL URL configurations are classified accurately."""
+    from app.db.session import parse_and_validate_database_url
+
+    # Supported in-memory SQLite forms (both enforce single-connection QueuePool)
+    for mem_url in ("sqlite://", "sqlite:///:memory:"):
+        parsed, mode = parse_and_validate_database_url(mem_url)
+        assert mode == "sqlite_memory"
+        assert parsed.drivername == "sqlite"
+        eng = create_db_engine(mem_url)
+        try:
+            assert eng.pool.size() == 1
+        finally:
+            eng.dispose()
+
+    # Supported file-based SQLite forms
+    for file_url in (
+        "sqlite:///./bloomreserve.db",
+        "sqlite:///D:/Coding/code_clash/BloomReserve/test.db",
+    ):
+        parsed, mode = parse_and_validate_database_url(file_url)
+        assert mode == "sqlite_file"
+        assert parsed.drivername == "sqlite"
+
+    # Supported PostgreSQL forms (including query options like sslmode)
+    for pg_url in (
+        "postgres://u:p@localhost:5432/postgres",
+        "postgresql://u:p@localhost:5432/postgres?sslmode=require",
+        "postgresql+psycopg://u:p@localhost:5432/postgres?sslmode=require",
+    ):
+        parsed, mode = parse_and_validate_database_url(pg_url)
+        assert mode == "postgresql"
+        assert parsed.drivername == "postgresql+psycopg"
+        if "sslmode=require" in pg_url:
+            assert parsed.query.get("sslmode") == "require"

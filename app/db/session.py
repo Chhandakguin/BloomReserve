@@ -1,26 +1,35 @@
 """Database engine, session factory, and schema initialization.
 
-Supported configurations and concurrency boundaries:
-- PostgreSQL (Supabase deploy): Full multi-connection concurrency via `SELECT ... FOR UPDATE`,
-  `psycopg` v3 `prepare_threshold=None` pooler compatibility, optional isolated `search_path`
-  schemas, and automatic Row-Level Security (`ENABLE ROW LEVEL SECURITY`) + Data API role
-  (`PUBLIC`, `anon`, `authenticated`) privilege revocation.
-- File-based SQLite (local dev & concurrent tests): Independent OS connections with
-  `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 10000`, `PRAGMA journal_mode = WAL`,
-  and `BEGIN IMMEDIATE` write transactions.
-- In-memory SQLite (`sqlite://` / `sqlite:///:memory:`): Restricted to sequential
-  single-connection unit tests via `QueuePool(pool_size=1, max_overflow=0, pool_timeout=0)`.
-  Overlapping or concurrent checkouts fail immediately instead of silently sharing a
-  connection and losing writes.
+Supported configurations and concurrency boundaries (validated via SQLAlchemy `make_url()`):
+- PostgreSQL (`postgres://`, `postgresql://`, or `postgresql+psycopg://`):
+  Normalized to `postgresql+psycopg://`. Full multi-connection concurrency via
+  `SELECT ... FOR UPDATE`, `psycopg` v3 `prepare_threshold=None` pooler compatibility,
+  optional isolated `search_path` schemas, and automatic Row-Level Security
+  (`ENABLE ROW LEVEL SECURITY`) + Data API role (`PUBLIC`, `anon`, `authenticated`)
+  privilege revocation.
+- File-based SQLite (`sqlite:///path/to/file.db` without URI/query parameters):
+  Independent OS connections with `PRAGMA foreign_keys = ON`,
+  `PRAGMA busy_timeout = 10000`, `PRAGMA journal_mode = WAL`, and `BEGIN IMMEDIATE`
+  write transactions.
+- In-memory SQLite (`sqlite://` or `sqlite:///:memory:` without query parameters):
+  Restricted to sequential single-connection unit tests via
+  `QueuePool(pool_size=1, max_overflow=0, pool_timeout=0)`. Overlapping or concurrent
+  checkouts fail immediately instead of silently sharing a connection and losing writes.
+
+All alternative SQLite URI forms (e.g. `file:...?mode=memory&cache=shared&uri=true`),
+SQLite query parameters, and unsupported backend/driver forms are rejected before
+engine creation.
 """
 
 from __future__ import annotations
 
 from collections.abc import Generator
 import re
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Engine, create_engine, event, text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
@@ -30,13 +39,7 @@ from app.db.base import Base
 _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SUPABASE_RESTRICTED_ROLES = ("anon", "authenticated")
 
-
-def _is_sqlite_url(database_url: str) -> bool:
-    return database_url.startswith("sqlite:")
-
-
-def _is_sqlite_memory_url(database_url: str) -> bool:
-    return database_url in {"sqlite://", "sqlite:///:memory:"} or ":memory:" in database_url
+DatabaseMode = Literal["sqlite_memory", "sqlite_file", "postgresql"]
 
 
 def _validate_pg_identifier(identifier: str, label: str = "schema") -> str:
@@ -44,6 +47,82 @@ def _validate_pg_identifier(identifier: str, label: str = "schema") -> str:
     if not _PG_IDENTIFIER_RE.fullmatch(cleaned):
         raise ValueError(f"Invalid PostgreSQL {label} identifier: {identifier!r}")
     return cleaned
+
+
+def parse_and_validate_database_url(database_url: str) -> tuple[URL, DatabaseMode]:
+    """Parse and strictly validate a database URL using SQLAlchemy `make_url()`.
+
+    Never includes raw URLs or credentials in error messages.
+    """
+    normalized = normalize_database_url(database_url)
+    if not normalized:
+        raise ValueError("Database URL must not be empty")
+
+    try:
+        parsed = make_url(normalized)
+    except ArgumentError as exc:
+        raise ValueError("Invalid database URL format") from exc
+
+    backend = parsed.get_backend_name()
+    drivername = parsed.drivername
+
+    if backend == "sqlite":
+        if drivername != "sqlite":
+            raise ValueError(
+                f"Unsupported SQLite driver {drivername!r}; only 'sqlite://' and "
+                "'sqlite:///...' are supported."
+            )
+        if any(
+            part is not None
+            for part in (parsed.host, parsed.port, parsed.username, parsed.password)
+        ):
+            raise ValueError(
+                "SQLite URLs must not contain host, port, or credential components."
+            )
+        if parsed.query:
+            raise ValueError(
+                "SQLite URI query parameters are not supported; use canonical "
+                "'sqlite:///:memory:' for sequential tests or 'sqlite:///path/to/file.db' "
+                "for file-based WAL mode."
+            )
+
+        db_path = parsed.database
+        if db_path is None or db_path == ":memory:":
+            return parsed, "sqlite_memory"
+
+        stripped = db_path.strip()
+        lowered = stripped.lower()
+        if not stripped:
+            raise ValueError(
+                "Empty SQLite path ('sqlite:///') is not supported; use "
+                "'sqlite:///:memory:' or an explicit file path."
+            )
+        if (
+            ":memory:" in lowered
+            or lowered.startswith("file:")
+            or lowered.startswith("/file:")
+            or "?" in stripped
+            or "&" in stripped
+        ):
+            raise ValueError(
+                "Alternative SQLite URI or memory forms are not supported; use canonical "
+                "'sqlite:///:memory:' for sequential tests or a plain file path "
+                "'sqlite:///path/to/file.db' for file-based WAL mode."
+            )
+        return parsed, "sqlite_file"
+
+    if backend == "postgresql":
+        if drivername != "postgresql+psycopg":
+            raise ValueError(
+                f"Unsupported PostgreSQL driver {drivername!r}; only 'postgresql+psycopg' "
+                "(or normalized 'postgres://' / 'postgresql://') is supported."
+            )
+        return parsed, "postgresql"
+
+    raise ValueError(
+        f"Unsupported database backend/driver {drivername!r}; only documented SQLite "
+        "and PostgreSQL ('postgresql+psycopg') configurations are supported."
+    )
 
 
 def create_db_engine(
@@ -54,13 +133,11 @@ def create_db_engine(
     pool_size: int | None = None,
     max_overflow: int | None = None,
 ) -> Engine:
-    """Create a SQLAlchemy Engine configured for SQLite or PostgreSQL."""
+    """Create a SQLAlchemy Engine configured for validated SQLite or PostgreSQL URLs."""
     settings = get_settings()
-    url = (
-        normalize_database_url(database_url)
-        if database_url
-        else settings.normalized_database_url
-    )
+    raw_url = database_url if database_url is not None else settings.database_url
+    parsed_url, db_mode = parse_and_validate_database_url(raw_url)
+
     target_schema = (
         _validate_pg_identifier(schema)
         if schema is not None
@@ -73,12 +150,10 @@ def create_db_engine(
 
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
-    is_sqlite = _is_sqlite_url(url)
-    is_memory = is_sqlite and _is_sqlite_memory_url(url)
 
-    if is_sqlite:
+    if db_mode in {"sqlite_memory", "sqlite_file"}:
         engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 10.0}
-        if is_memory:
+        if db_mode == "sqlite_memory":
             if (pool_size is not None and pool_size != 1) or (
                 max_overflow is not None and max_overflow != 0
             ):
@@ -108,10 +183,11 @@ def create_db_engine(
         if max_overflow is not None:
             engine_kwargs["max_overflow"] = max_overflow
 
-    engine = create_engine(url, **engine_kwargs)
+    engine = create_engine(parsed_url, **engine_kwargs)
     setattr(engine, "_bloomreserve_schema", target_schema)
 
-    if is_sqlite:
+    if db_mode in {"sqlite_memory", "sqlite_file"}:
+        is_memory = db_mode == "sqlite_memory"
 
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragmas(dbapi_connection: Any, _connection_record: Any) -> None:
