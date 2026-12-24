@@ -388,27 +388,30 @@ class RecoveryProposalResponse(BaseModel):
         *,
         trace: dict[str, Any] | None = None,
     ) -> RecoveryProposalResponse:
-        standing_net = Decimal("0.00")
-        external_net = Decimal("0.00")
-        for item in proposal.allocations_json or []:
-            net = Decimal(str(item.get("net_inr", "0.00")))
-            if item.get("buyer_type") == BuyerType.STANDING_PLATFORM.value:
-                standing_net += net
-            else:
-                external_net += net
+        from app.optimizer.explain import (
+            extract_proposal_metrics,
+            resolve_effective_proposal_status,
+            resolve_proposal_explanations,
+        )
 
-        # Confirmed revenue on the proposal itself is always 0.00 unless approved_executed;
-        # even when viewing an approved proposal, external offers are never confirmed.
-        confirmed = (
-            standing_net
-            if proposal.status == RecoveryProposalStatus.APPROVED_EXECUTED.value
-            else Decimal("0.00")
-        )
-        projected_standing = (
-            Decimal("0.00")
-            if proposal.status == RecoveryProposalStatus.APPROVED_EXECUTED.value
-            else standing_net
-        )
+        eff_status = resolve_effective_proposal_status(proposal)
+        metrics = extract_proposal_metrics(proposal)
+        explanations = resolve_proposal_explanations(proposal)
+
+        if eff_status == "approved_executed":
+            confirmed = metrics.standing_net_inr
+            projected_standing = Decimal("0.00")
+            external_pending = metrics.external_net_inr
+        elif eff_status == "awaiting_farmer_approval":
+            confirmed = Decimal("0.00")
+            projected_standing = metrics.standing_net_inr
+            external_pending = metrics.external_net_inr
+        else:
+            # Rejected, stale, expired, or infeasible proposals carry zero confirmed,
+            # projected, or active external pending revenue.
+            confirmed = Decimal("0.00")
+            projected_standing = Decimal("0.00")
+            external_pending = Decimal("0.00")
 
         return cls(
             id=proposal.id,
@@ -423,10 +426,10 @@ class RecoveryProposalResponse(BaseModel):
             fallback_net_inr=proposal.fallback_net_inr,
             confirmed_revenue_inr=confirmed,
             projected_standing_net_inr=projected_standing,
-            unconfirmed_external_offer_net_inr=external_net,
-            explanation_en=proposal.explanation_en,
-            explanation_bn=proposal.explanation_bn,
-            explanation_hi=proposal.explanation_hi,
+            unconfirmed_external_offer_net_inr=external_pending,
+            explanation_en=explanations.explanation_en,
+            explanation_bn=explanations.explanation_bn,
+            explanation_hi=explanations.explanation_hi,
             expires_at=proposal.expires_at,
             created_at=proposal.created_at,
             trace=trace,

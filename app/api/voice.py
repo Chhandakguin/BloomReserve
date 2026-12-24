@@ -25,7 +25,10 @@ from app.auth.tokens import SessionContext
 from app.config import Settings
 from app.db.models import RecoveryProposal
 from app.db.session import get_db
-from app.optimizer import build_spoken_explanation_for_proposal
+from app.optimizer import (
+    build_spoken_explanation_for_proposal,
+    resolve_proposal_explanations,
+)
 from app.vision.rate_limit import SlidingWindowRateLimiter
 from app.voice import (
     GnaniVoiceClient,
@@ -289,10 +292,11 @@ def synthesize_voice_explanation(
         except HTTPException:
             db.rollback()
             raise
+        resolved_expl = resolve_proposal_explanations(proposal)
         if payload.language == "hi-IN":
-            full_text = proposal.explanation_hi or proposal.explanation_en
+            full_text = resolved_expl.explanation_hi
         else:
-            full_text = proposal.explanation_bn or proposal.explanation_en
+            full_text = resolved_expl.explanation_bn
         spoken_text = build_spoken_explanation_for_proposal(
             proposal, language=payload.language
         )

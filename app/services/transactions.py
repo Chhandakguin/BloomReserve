@@ -40,6 +40,7 @@ from app.optimizer import (
     OptimizationResult,
     build_deterministic_explanations,
     build_solver_limit_explanations,
+    build_status_aware_explanations_for_proposal,
     buyer_candidate_from_model,
     lot_input_from_model,
     optimize_split_lot,
@@ -796,6 +797,10 @@ def reject_recovery_proposal(
             )
 
         proposal.status = RecoveryProposalStatus.REJECTED_BY_FARMER.value
+        rej_expl = build_status_aware_explanations_for_proposal(proposal)
+        proposal.explanation_en = rej_expl.explanation_en
+        proposal.explanation_bn = rej_expl.explanation_bn
+        proposal.explanation_hi = rej_expl.explanation_hi
         db.flush()
         return proposal
 
@@ -1004,6 +1009,14 @@ def approve_recovery_proposal(
             # Persist `stale_rejected` cleanly and commit zero inventory/capacity/order changes.
             deduped_reasons = list(dict.fromkeys(stale_reasons))
             proposal.status = RecoveryProposalStatus.STALE_REJECTED.value
+            stale_expl = build_status_aware_explanations_for_proposal(
+                proposal,
+                now=eff_now,
+                stale_reasons=deduped_reasons,
+            )
+            proposal.explanation_en = stale_expl.explanation_en
+            proposal.explanation_bn = stale_expl.explanation_bn
+            proposal.explanation_hi = stale_expl.explanation_hi
             db.flush()
         else:
             assert lot is not None
@@ -1060,6 +1073,12 @@ def approve_recovery_proposal(
                 created_orders.append(ord_row)
 
             proposal.status = RecoveryProposalStatus.APPROVED_EXECUTED.value
+            app_expl = build_status_aware_explanations_for_proposal(
+                proposal, now=eff_now
+            )
+            proposal.explanation_en = app_expl.explanation_en
+            proposal.explanation_bn = app_expl.explanation_bn
+            proposal.explanation_hi = app_expl.explanation_hi
             db.flush()
 
             if before_commit_hook is not None:

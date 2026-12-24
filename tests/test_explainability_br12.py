@@ -306,7 +306,7 @@ def test_recovery_transactions_independent_of_ai_and_tts_endpoint_works_with_fal
         approved = client.post(f"/api/recovery/{proposal_id}/approve", headers=farmer_h).json()
         assert approved["confirmed_revenue_inr"] == "1900.00"
 
-        # Authenticated Bengali TTS on proposal_id uses trusted server explanation_bn
+        # Authenticated Bengali TTS on approved proposal_id uses post-approval explanation_bn
         tts_bn = client.post(
             "/api/voice/tts",
             headers=farmer_h,
@@ -316,21 +316,22 @@ def test_recovery_transactions_independent_of_ai_and_tts_endpoint_works_with_fal
         b_bn = tts_bn.json()
         assert b_bn["tts_status"] == "ok"
         assert b_bn["fallback_to_text"] is False
-        assert b_bn["text"] == prop["explanation_bn"]
+        assert b_bn["text"] == approved["proposal"]["explanation_bn"]
+        assert b_bn["text"] != prop["explanation_bn"]
         assert "1900" in b_bn["spoken_text"]
         assert "নিশ্চিত হয়েছে" in b_bn["spoken_text"]
         assert len(base64.b64decode(b_bn["audio"]["audio_base64"])) > 16
         assert fake_tts.calls[0]["language"] == "bn-IN"
         assert fake_tts.calls[0]["text"] == b_bn["spoken_text"]
 
-        # Authenticated Hindi TTS uses proposal.explanation_hi
+        # Authenticated Hindi TTS uses post-approval proposal.explanation_hi
         tts_hi = client.post(
             "/api/voice/tts",
             headers=farmer_h,
             json={"proposal_id": proposal_id, "language": "hi-IN"},
         )
         assert tts_hi.status_code == 200
-        assert tts_hi.json()["text"] == prop["explanation_hi"]
+        assert tts_hi.json()["text"] == approved["proposal"]["explanation_hi"]
         assert fake_tts.calls[1]["language"] == "hi-IN"
 
         # Reject ambiguous dual source (proposal_id + custom text) -> 422
