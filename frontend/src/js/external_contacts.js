@@ -95,7 +95,15 @@ export function buildExternalContactPayload(input) {
 /**
  * Construct a localized, URL-encoded WhatsApp `wa.me` share link from an authoritative
  * server allocation for an external farmer contact.
+ *
+ * Truthfulness invariant (P3-15): Never claims freshness, guaranteed quality, or a confirmed sale.
  */
+function stripTrailingZeroDecimals(decimalStr) {
+  const s = String(decimalStr || "").trim();
+  if (!s.includes(".")) return s;
+  return s.replace(/\.?0+$/, "");
+}
+
 export function buildWhatsAppOfferLink({ buyer, allocation, lot, lang = "bn" }) {
   if (!buyer || !allocation) return null;
   const phoneNorm = normalizeWhatsAppPhone(buyer.phone);
@@ -108,16 +116,17 @@ export function buildWhatsAppOfferLink({ buyer, allocation, lot, lang = "bn" }) 
   const flowerName = tFlower(lang, flowerCode);
   const district = (lot && lot.district) || "—";
   const qtyText = fmtKg(fields.quantityKg);
+  const qtyNum = stripTrailingZeroDecimals(fields.quantityKg);
   const priceText = fmtInr(fields.unitPriceInr);
-  const buyerName = fields.buyerName || buyer.name || "";
+  const priceNum = Number(fields.unitPriceInr).toFixed(2);
 
   let text;
   if (lang === "en") {
-    text = `Hello ${buyerName}, I have ${qtyText} of fresh ${flowerName} available for collection in ${district} at ${priceText}/kg. Please reply to confirm if you can take this lot. (Awaiting buyer confirmation)`;
+    text = `I have ${qtyText} of ${flowerName} available in ${district} at ${priceText}/kg. Please confirm if you are interested. (Awaiting buyer confirmation)`;
   } else if (lang === "hi") {
-    text = `नमस्ते ${buyerName}, ${district} में ${qtyText} ताज़ा ${flowerName} ${priceText}/किग्रा की दर से उपलब्ध है। कृपया पुष्टि करें कि क्या आप यह खेप ले सकते हैं। (खरीदार की पुष्टि बाकी)`;
+    text = `${district} में मेरे पास ${qtyNum} किलो ${flowerName} उपलब्ध हैं। कीमत ${priceText} प्रति किलो है। खरीदने में रुचि हो तो कृपया बताएं। (खरीदार की पुष्टि बाकी)`;
   } else {
-    text = `নমস্কার ${buyerName}, ${district} এলাকা থেকে ${qtyText} তাজা ${flowerName} প্রতি কেজি ${priceText} দরে সংগ্রহের জন্য উপলব্ধ আছে। অনুগ্রহ করে জানাবেন আপনি এটি নিতে পারবেন কি না। (ক্রেতার সম্মতির অপেক্ষায়)`;
+    text = `${district}-এ আমার কাছে ${qtyNum} কেজি ${flowerName} রয়েছে। প্রতি কেজির দাম ${priceNum} টাকা। কিনতে আগ্রহী হলে অনুগ্রহ করে জানান। (ক্রেতার সম্মতির অপেক্ষায়)`;
   }
 
   return {

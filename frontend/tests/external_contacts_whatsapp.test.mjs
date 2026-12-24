@@ -108,10 +108,11 @@ test("P3-15: Bengali WhatsApp link uses authoritative external allocation, encod
   assert.ok(share.url.startsWith("https://wa.me/919876543210?text="));
   const decoded = decodeURIComponent(share.url.split("?text=")[1]);
   assert.ok(decoded.includes("গাঁদা"), "Bengali flower name included");
-  assert.ok(decoded.includes("15 kg"), "Authoritative allocation quantity included");
-  assert.ok(decoded.includes("₹42.00"), "Authoritative allocation price included");
+  assert.ok(decoded.includes("15 কেজি"), "Authoritative allocation quantity included");
+  assert.ok(decoded.includes("42.00 টাকা"), "Authoritative allocation price included");
   assert.ok(decoded.includes("Panskura"), "District included");
   assert.ok(decoded.includes("ক্রেতার সম্মতির অপেক্ষায়"), "Explicitly states awaiting buyer confirmation");
+  assert.ok(!/তাজা|সতেজ|fresh/i.test(decoded), "Must not claim unconditional freshness");
 
   // Explainability view renders explicit share button with ₹0.00 confirmed revenue
   const auditHtml = renderExplainability({
@@ -140,4 +141,43 @@ test("P3-15: Bengali WhatsApp link uses authoritative external allocation, encod
   assert.ok(auditHtml.includes('data-action="share-whatsapp"'), "Explicit WhatsApp share button rendered");
   assert.ok(auditHtml.includes("ক্রেতার সম্মতির অপেক্ষায়"), "Offer labelled awaiting buyer confirmation");
   assert.match(auditHtml, /নিশ্চিত অর্ডার<\/span><span[^>]*>₹0\.00<\/span>/, "Confirmed revenue remains ₹0.00");
+});
+
+test("P3-15 (Truthful WhatsApp): Wilted, damaged, mixed-quality, and uninspected lots never claim freshness across EN, BN, HI", () => {
+  const conditions = ["visibly_wilted", "damaged", "mixed_quality", null];
+  const buyer = {
+    id: "ext-truth",
+    name: "Nadia Trader",
+    buyer_type: "external_farmer_contact",
+    phone: "9876543210",
+    flower_type: "rose",
+  };
+  const alloc = {
+    buyer_id: "ext-truth",
+    buyer_name: "Nadia Trader",
+    buyer_type: "external_farmer_contact",
+    revenue_classification: "unconfirmed_external_offer",
+    q_i: "1.125",
+    p_i: "36.50",
+    net_inr: "38.00",
+  };
+
+  for (const cond of conditions) {
+    const lot = {
+      id: `lot-${cond || "uninspected"}`,
+      flower_type: "rose",
+      district: "Nadia",
+      observed_condition: cond,
+    };
+    for (const lang of ["en", "bn", "hi"]) {
+      const share = buildWhatsAppOfferLink({ buyer, allocation: alloc, lot, lang });
+      assert.ok(share, `Share link generated for ${lang} / ${cond}`);
+      const decoded = decodeURIComponent(share.url.split("?text=")[1]);
+      assert.ok(!/\bfresh\b|তাজা|সতেজ|ताज़ा|ताजा/i.test(decoded), `${lang}/${cond}: must never claim freshness`);
+      assert.ok(!/guaranteed|নিশ্চিত বিক্রি|पक्की बिक्री/i.test(decoded), `${lang}/${cond}: must never claim confirmed sale`);
+      assert.ok(decoded.includes("1.125"), `${lang}/${cond}: authoritative quantity 1.125 present`);
+      assert.ok(decoded.includes("36.50"), `${lang}/${cond}: authoritative price 36.50 present`);
+      assert.ok(decoded.includes("Nadia"), `${lang}/${cond}: district Nadia present`);
+    }
+  }
 });
