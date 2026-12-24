@@ -262,17 +262,17 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
   const auditHtml = renderExplainability(baseState);
   assert.match(auditHtml, /10 kg @ ₹50\.00\/kg/);
   assert.match(auditHtml, /Net ₹360\.00/);
-  assert.match(auditHtml, /Projected Standing Net/);
-  // Confirmed Platform Net appears ONLY in the summary row with ₹0.00, NOT on the pending allocation row.
-  assert.match(auditHtml, /Confirmed Platform Net<\/span><span[^>]*>₹0\.00<\/span>/);
+  assert.match(auditHtml, /Estimated earnings after costs/);
+  // Confirmed orders appears ONLY in the summary row with ₹0.00, NOT on the pending allocation row.
+  assert.match(auditHtml, /Confirmed orders<\/span><span[^>]*>₹0\.00<\/span>/);
   const allocSection = auditHtml.slice(auditHtml.indexOf("Allocation Breakdown"));
-  assert.doesNotMatch(allocSection, /Confirmed Platform Net/);
-  assert.match(allocSection, /Projected Standing Net/);
+  assert.doesNotMatch(allocSection, /Confirmed orders/);
+  assert.match(allocSection, /Estimated earnings after costs/);
   assert.doesNotMatch(auditHtml, /0 kg @ ₹0\.00\/kg/);
 
   const homeHtml = renderHome(baseState);
-  assert.match(homeHtml, /Confirmed Platform Net[\s\S]*?₹0\.00/);
-  assert.match(homeHtml, /Projected Standing Net[\s\S]*?₹360\.00/);
+  assert.match(homeHtml, /Confirmed orders[\s\S]*?₹0\.00/);
+  assert.match(homeHtml, /Estimated earnings after costs[\s\S]*?₹360\.00/);
   assert.match(homeHtml, /data-action="approve-recovery" data-proposal-id="prop-10"/);
 
   // Approved plan strictly separates Confirmed Platform Net vs Unconfirmed External Offer.
@@ -301,8 +301,8 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
     }),
   });
   const approvedAllocSection = approvedHtml.slice(approvedHtml.indexOf("Allocation Breakdown"));
-  assert.match(approvedAllocSection, /Ranaghat Hub[\s\S]*?Confirmed Platform Net[\s\S]*?10 kg @ ₹50\.00\/kg[\s\S]*?Net ₹360\.00/);
-  assert.match(approvedAllocSection, /Contai Local Trader[\s\S]*?Unconfirmed External Offer[\s\S]*?5 kg @ ₹40\.00\/kg[\s\S]*?Net ₹200\.00/);
+  assert.match(approvedAllocSection, /Ranaghat Hub[\s\S]*?Confirmed orders[\s\S]*?10 kg @ ₹50\.00\/kg[\s\S]*?Net ₹360\.00/);
+  assert.match(approvedAllocSection, /Contai Local Trader[\s\S]*?Awaiting buyer confirmation[\s\S]*?5 kg @ ₹40\.00\/kg[\s\S]*?Net ₹200\.00/);
 
   // Missing allocation keys render Unavailable, never zero.
   const missingHtml = renderExplainability({
@@ -338,14 +338,14 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
     };
     const hHome = renderHome(histState);
     const hAudit = renderExplainability(histState);
-    assert.match(hHome, /no active confirmed, projected, or external pending income/i);
+    assert.match(hHome, /no active confirmed, estimated, or pending income/i);
     assert.doesNotMatch(hHome, /data-action="approve-recovery"/);
     assert.doesNotMatch(hHome, /Total Plan Net/);
-    assert.match(hAudit, /no active confirmed, projected, or external pending income/i);
-    assert.doesNotMatch(hAudit, /Confirmed Platform Net/);
-    assert.doesNotMatch(hAudit, /Projected Standing Net/);
+    assert.match(hAudit, /no active confirmed, estimated, or pending income/i);
+    assert.doesNotMatch(hAudit, /Confirmed orders/);
+    assert.doesNotMatch(hAudit, /Estimated earnings after costs/);
     if (histStatus !== "no_feasible_recovery") {
-      assert.match(hAudit, /Historical Standing Allocation \(Inactive\)/);
+      assert.match(hAudit, /Historical allocation \(Inactive\)/);
     }
   }
 });
@@ -566,8 +566,8 @@ test("Mandatory #4 (P3-09): Audit entry refetches same ID, expiry disables contr
   await flush(14);
   assert.equal(getCount, 3);
   assert.match(env.appEl.innerHTML, /AUTHORITATIVE_EXPIRED_FROM_SERVER/);
-  assert.match(env.appEl.innerHTML, /Historical Standing Allocation \(Inactive\)/);
-  assert.doesNotMatch(env.appEl.innerHTML, /Confirmed Platform Net/);
+  assert.match(env.appEl.innerHTML, /Historical allocation \(Inactive\)/);
+  assert.doesNotMatch(env.appEl.innerHTML, /Confirmed orders/);
 });
 
 test("Mandatory #4b (P3-09): Client-expired awaiting proposal disables decision controls immediately and reconciles", async () => {

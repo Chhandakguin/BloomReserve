@@ -3,7 +3,7 @@
  * Supports real MediaRecorder capture, audio file upload, offline IndexedDB drafts, and manual entry.
  */
 import { esc, fmtKg } from "../format.js";
-import { getDict, tFlower, tStorage } from "../i18n.js";
+import { getDict, tAmbiguityFlag, tFieldName, tFlower, tStorage } from "../i18n.js";
 import { icons } from "../icons.js";
 import { canRecordAudio } from "../media.js";
 
@@ -85,7 +85,7 @@ export function renderVoice(state) {
         vr
           ? `<div class="rounded-lg bg-risk-low-container text-on-risk-low-container border border-risk-low p-4 flex flex-col gap-2">
                <div class="flex flex-wrap items-center justify-between gap-2">
-                 <span class="font-label text-label-md font-semibold">${esc(d.transcriptLabel)} (${esc(vr.stt_provider)} • ${esc(vr.detected_language)})</span>
+                 <span class="font-label text-label-md font-semibold">${esc(d.transcriptLabel)}</span>
                  ${
                    vr.confirmation_audio
                      ? `<button type="button" data-action="play-voice-confirm" class="min-h-[48px] px-3 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
@@ -97,12 +97,12 @@ export function renderVoice(state) {
                <p class="font-body text-body-md text-on-surface">${esc(vr.transcript)}</p>
                ${
                  vr.missing_required_fields && vr.missing_required_fields.length > 0
-                   ? `<p class="font-label text-label-sm text-risk-uncertain font-semibold">${esc(d.missingFieldsLabel)}: ${esc(vr.missing_required_fields.join(", "))}</p>`
+                   ? `<p class="font-label text-label-sm text-risk-uncertain font-semibold">${esc(d.missingFieldsLabel)}: ${esc(vr.missing_required_fields.map((k) => tFieldName(state.lang, k)).join(", "))}</p>`
                    : ""
                }
                ${
                  vr.ambiguity_flags && vr.ambiguity_flags.length > 0
-                   ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(vr.ambiguity_flags.join(", "))}</p>`
+                   ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(vr.ambiguity_flags.map((k) => tAmbiguityFlag(state.lang, k)).join(", "))}</p>`
                    : ""
                }
                ${
@@ -134,7 +134,7 @@ export function renderVoice(state) {
           : ""
       }
 
-      <form id="harvest-form" class="grid grid-cols-1 sm:grid-cols-2 gap-4" novalidate>
+      <form id="harvest-form" data-request-id="${esc(f.client_request_id || "")}" class="grid grid-cols-1 sm:grid-cols-2 gap-4" novalidate>
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.flowerType)} *</span>
           <select name="flower_type" required ${lockAttr} class="w-full">
@@ -223,11 +223,6 @@ export function renderVoice(state) {
           }
         </div>
       </form>
-      ${
-        f.client_request_id
-          ? `<p class="font-label text-label-sm text-on-surface-variant">Idempotency ID: <code class="tabular-nums">${esc(f.client_request_id)}</code></p>`
-          : ""
-      }
     </section>
   </div>`;
 }

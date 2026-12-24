@@ -399,16 +399,20 @@ function isOnline() {
   return navigator.onLine !== false;
 }
 
+let focusHeadingNextRender = false;
+
 function navigate(route, { pushHash = true } = {}) {
   const safeRoute = resolveAllowedRoute(route);
   if (state.route === "voice" && safeRoute !== "voice") {
     cancelActiveRecorder();
   }
+  const routeChanged = state.route !== safeRoute;
   state.route = safeRoute;
   if (pushHash && window.location.hash !== `#${safeRoute}`) {
     window.location.hash = `#${safeRoute}`;
   }
   if (!state.reportedTerminalStatus) state.ttsNotice = null;
+  if (routeChanged) focusHeadingNextRender = true;
   render();
   window.scrollTo({ top: 0, behavior: "auto" });
 }
@@ -718,7 +722,7 @@ function renderShell(innerHtml) {
       ${innerHtml}
     </main>
 
-    <nav aria-label="Primary navigation" class="fixed bottom-0 left-0 right-0 max-w-md md:max-w-3xl lg:max-w-5xl mx-auto z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
+    <nav aria-label="${esc(d.primaryNavLabel)}" class="fixed bottom-0 left-0 right-0 max-w-md md:max-w-3xl lg:max-w-5xl mx-auto z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
       ${isFarmer ? navBtn("home", "", icons.home(), d.navHome, state.route === "home" || state.route === "audit") : ""}
       ${navBtn("harvests", "harvests", icons.flower(), d.navHarvests, state.route === "harvests" && state.hoTab !== "orders")}
       ${navBtn("harvests", "orders", icons.orders(), d.navOrders, state.route === "harvests" && state.hoTab === "orders")}
@@ -729,10 +733,78 @@ function renderShell(innerHtml) {
 
 const ctx = { isOnline };
 
+function captureFocusState() {
+  try {
+    const active = document.activeElement;
+    if (!active || !appEl || (typeof appEl.contains === "function" && !appEl.contains(active))) {
+      return null;
+    }
+    const form = typeof active.closest === "function" ? active.closest("form") : null;
+    return {
+      id: active.id || null,
+      name: active.name || null,
+      action: typeof active.getAttribute === "function" ? active.getAttribute("data-action") : null,
+      formId: form && form.id ? form.id : null,
+      formLotId: form && typeof form.getAttribute === "function" ? form.getAttribute("data-lot-id") : null,
+      formBuyerId: form && typeof form.getAttribute === "function" ? form.getAttribute("data-buyer-id") : null,
+      selectionStart: typeof active.selectionStart === "number" ? active.selectionStart : null,
+      selectionEnd: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function restoreFocusState(saved, shouldFocusHeading) {
+  try {
+    if (shouldFocusHeading && typeof appEl.querySelector === "function") {
+      const h1 = appEl.querySelector("h1");
+      if (h1 && typeof h1.focus === "function") {
+        if (typeof h1.setAttribute === "function") h1.setAttribute("tabindex", "-1");
+        h1.focus({ preventScroll: true });
+        return;
+      }
+    }
+    if (!saved || typeof appEl.querySelector !== "function") return;
+    let target = null;
+    if (saved.id) target = document.getElementById(saved.id);
+    if (!target && saved.name) {
+      if (saved.formLotId) {
+        target = appEl.querySelector(`form[data-lot-id="${saved.formLotId}"] [name="${saved.name}"]`);
+      } else if (saved.formBuyerId) {
+        target = appEl.querySelector(`form[data-buyer-id="${saved.formBuyerId}"] [name="${saved.name}"]`);
+      } else if (saved.formId) {
+        target = appEl.querySelector(`#${saved.formId} [name="${saved.name}"]`);
+      }
+    }
+    if (!target && saved.action) {
+      target = appEl.querySelector(`[data-action="${saved.action}"]`);
+    }
+    if (target && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+      if (
+        saved.selectionStart !== null &&
+        typeof target.setSelectionRange === "function" &&
+        (target.type === "text" || target.type === "tel" || target.type === "search")
+      ) {
+        target.setSelectionRange(saved.selectionStart, saved.selectionEnd ?? saved.selectionStart);
+      }
+    }
+  } catch {
+    // Ignore focus restoration errors in non-DOM test environments.
+  }
+}
+
 function render() {
+  const d = getDict(state.lang);
   document.documentElement.lang = state.lang;
+  const skipLink = typeof document.getElementById === "function" ? document.getElementById("skip-link") : null;
+  if (skipLink) skipLink.textContent = d.skipToContent;
   state.route = resolveAllowedRoute(state.route);
   syncActiveProposalView();
+  const shouldFocusHeading = focusHeadingNextRender;
+  focusHeadingNextRender = false;
+  const savedFocus = shouldFocusHeading ? null : captureFocusState();
   let body = "";
   switch (state.route) {
     case "welcome":
@@ -767,6 +839,7 @@ function render() {
   }
   appEl.innerHTML = renderShell(body);
   bindDynamicInputs();
+  restoreFocusState(savedFocus, shouldFocusHeading);
 }
 
 function bindDynamicInputs() {
@@ -1102,18 +1175,19 @@ async function handleVoiceUpload(blob, filename) {
 }
 
 function validateHarvestForm(f) {
-  if (!f.flower_type) return "Flower type is required.";
+  const d = getDict(state.lang);
+  if (!f.flower_type) return d.valFlowerRequired;
   if (!isDecimalPositive(f.total_kg) || !hasMaxDecimals(f.total_kg, 3)) {
-    return "Quantity must be > 0 kg (up to 3 decimals).";
+    return d.valQtyInvalid;
   }
-  if (!f.storage_condition) return "Storage condition is required.";
-  if (!String(f.district || "").trim()) return "District is required.";
+  if (!f.storage_condition) return d.valStorageRequired;
+  if (!String(f.district || "").trim()) return d.valDistrictRequired;
   if (!isDecimalNonNegative(f.min_acceptable_price_per_kg) || !hasMaxDecimals(f.min_acceptable_price_per_kg, 2)) {
-    return "Minimum price must be >= 0 INR (up to 2 decimals).";
+    return d.valMinPriceInvalid;
   }
   const fb = f.fallback_net_per_kg === "" ? "0.00" : f.fallback_net_per_kg;
   if (!isDecimalNonNegative(fb) || !hasMaxDecimals(fb, 2)) {
-    return "Fallback value must be >= 0 INR (up to 2 decimals).";
+    return d.valFallbackInvalid;
   }
   return null;
 }

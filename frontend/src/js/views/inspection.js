@@ -43,7 +43,7 @@ export function renderInspection(state) {
                  ${lots
                    .map(
                      (lot) =>
-                       `<option value="${esc(lot.id)}" ${selectedLot && lot.id === selectedLot.id ? "selected" : ""}>${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))} (v${esc(lot.version)})</option>`
+                       `<option value="${esc(lot.id)}" ${selectedLot && lot.id === selectedLot.id ? "selected" : ""}>${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))}${lot.district ? ` (${esc(lot.district)})` : ""}</option>`
                    )
                    .join("")}
                </select>
@@ -120,7 +120,7 @@ function renderInspectionResult(state, res, d) {
 
     <div role="${isRejected ? "alert" : "status"}" class="rounded-lg border p-4 flex flex-col gap-1.5 ${boxCls}">
       <span class="font-label text-label-md font-semibold">${esc(d.visionResultTitle)}: ${esc(tCondition(state.lang, res.observed_condition))}</span>
-      <span class="font-label text-label-sm">${esc(res.flower_name_bn || tFlower(state.lang, res.detected_flower_type))} • Gate 1: ${esc(res.vision_gate1_is_flower === null ? "uncertain" : String(res.vision_gate1_is_flower))} • Gate 2: ${esc(res.vision_gate2_clarity)}</span>
+      <span class="font-label text-label-sm">${esc(res.flower_name_bn || tFlower(state.lang, res.detected_flower_type))}</span>
       <p class="font-body text-body-md mt-1">${esc(visualNotes)}</p>
     </div>
 

@@ -440,7 +440,7 @@ test("P3-04: Second voice extraction with missing quantity/price clears previous
   b1.name = "first.wav";
   env.getForms().voiceFile.triggerFile(b1);
   await flush(14);
-  const firstUuidMatch = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/);
+  const firstUuidMatch = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/);
   assert.ok(firstUuidMatch, "First extraction must display an idempotency UUID");
   const firstUuid = firstUuidMatch[1];
   assert.ok(env.appEl.innerHTML.includes('value="90"'));
@@ -451,7 +451,7 @@ test("P3-04: Second voice extraction with missing quantity/price clears previous
   b2.name = "second.wav";
   env.getForms().voiceFile.triggerFile(b2);
   await flush(14);
-  const secondUuidMatch = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/);
+  const secondUuidMatch = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/);
   assert.ok(secondUuidMatch, "Second extraction must display an idempotency UUID");
   const secondUuid = secondUuidMatch[1];
   assert.notEqual(secondUuid, firstUuid, "Second voice recording must receive a brand-new client_request_id");
@@ -661,7 +661,7 @@ test("P3-07 (Phase C): Save A -> edit and save A -> create B -> reload leaves ex
   const [idA] = Array.from(sharedIdb.keys());
 
   // Form should have reset to a fresh blank working form with a new UUID
-  const freshUuidAfterSaveA = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  const freshUuidAfterSaveA = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/)?.[1];
   assert.ok(freshUuidAfterSaveA && freshUuidAfterSaveA !== idA, "Working form must get a fresh UUID after saving A");
 
   // 2. Open Draft A from Settings, edit it to 55 kg Kolaghat, and save A again
@@ -679,7 +679,7 @@ test("P3-07 (Phase C): Save A -> edit and save A -> create B -> reload leaves ex
   assert.equal(sharedIdb.get(idA).district, "Kolaghat");
 
   // Working form MUST have rotated to a fresh UUID after saving edited A!
-  const freshUuidAfterEditA = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  const freshUuidAfterEditA = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/)?.[1];
   assert.ok(freshUuidAfterEditA && freshUuidAfterEditA !== idA, "Working form must get a fresh UUID after editing A");
 
   // 3. Create Draft B (80 kg Ranaghat) directly in the new working form and save

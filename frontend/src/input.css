@@ -2,12 +2,35 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --header-height: 7.5rem;
+  --bottom-nav-height: 4.5rem;
+}
+
 @layer base {
   html {
     background-color: #E8DCC6;
     color: #30251E;
     font-family: "Roboto", "Noto Sans Bengali", "Noto Sans Devanagari", system-ui, sans-serif;
     -webkit-text-size-adjust: 100%;
+    scroll-padding-top: calc(var(--header-height) + 1rem);
+    scroll-padding-bottom: calc(var(--bottom-nav-height) + 1rem);
+  }
+
+  h1,
+  h2,
+  h3,
+  [role="alert"],
+  input,
+  select,
+  textarea,
+  button {
+    scroll-margin-top: calc(var(--header-height) + 1rem);
+    scroll-margin-bottom: calc(var(--bottom-nav-height) + 1rem);
+  }
+
+  main#main-content {
+    padding-bottom: calc(var(--bottom-nav-height) + 2rem);
   }
 
   body {

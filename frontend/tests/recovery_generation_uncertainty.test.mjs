@@ -513,13 +513,13 @@ test("A4.5/6: Navigation (A -> B -> A, open-audit) and language toggle (EN <-> B
   await flush(14);
   assert.equal(approvePosts, 1);
   assertNoActiveFinancials(appEl.innerHTML, "lot-a home EN");
-  assert.ok(appEl.innerHTML.includes("Check Status"), "EN Check Status label");
+  assert.ok(appEl.innerHTML.includes("Check again"), "EN Check again label");
 
   // 2. Toggle language to Bengali while uncertain -> guidance localizes, lock stays intact
   appEl.dispatchClick("set-lang", { lang: "bn" });
   await flush(10);
   assertNoActiveFinancials(appEl.innerHTML, "lot-a home BN");
-  assert.ok(appEl.innerHTML.includes("অবস্থা যাচাই করুন"), "BN Check Status label");
+  assert.ok(appEl.innerHTML.includes("আবার যাচাই করুন"), "BN Check again label");
 
   // 3. Navigate A -> B -> A
   appEl.dispatchChange("select-lot", "lot-b");
@@ -539,7 +539,7 @@ test("A4.5/6: Navigation (A -> B -> A, open-audit) and language toggle (EN <-> B
   appEl.dispatchClick("set-lang", { lang: "en" });
   await flush(10);
   assertNoActiveFinancials(appEl.innerHTML, "lot-a audit EN");
-  assert.ok(appEl.innerHTML.includes("Check Status"), "EN Check Status label on audit");
+  assert.ok(appEl.innerHTML.includes("Check again"), "EN Check again label on audit");
 
   // 6. Attempted recompute and re-approve remain blocked
   appEl.dispatchClick("propose-recovery", { lotId: "lot-a" });

@@ -236,13 +236,13 @@ test("P3-04: Hold extraction for draft A -> create draft B (20 kg) -> release A 
   blobA.name = "draftA.wav";
   env.getVoiceFile().triggerFile(blobA);
   await flush(6);
-  const uuidA = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  const uuidA = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/)?.[1];
   assert.ok(uuidA, "Draft A must have an idempotency UUID");
 
   // 2. User creates draft B with 20 kg while extraction A is still in flight
   env.appEl.dispatchClick("new-harvest-form");
   await flush(6);
-  const uuidB = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  const uuidB = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/)?.[1];
   assert.ok(uuidB && uuidB !== uuidA, "Draft B must have a distinct UUID");
 
   env.getHarvestForm().setField("total_kg", "20");
@@ -362,7 +362,7 @@ test("P3-04 (Manual precedence): Hold 93 kg extraction -> manually submit 20 kg 
   blob.name = "held93.wav";
   env.getVoiceFile().triggerFile(blob);
   await flush(6);
-  const originalUuid = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  const originalUuid = env.appEl.innerHTML.match(/data-request-id="([^"]+)"/)?.[1];
   assert.ok(originalUuid);
 
   // 2. Farmer manually fills 20 kg at ₹24/kg on the same form and submits -> lost response!
