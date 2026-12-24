@@ -1114,10 +1114,11 @@ async function handleStartDemoSession() {
   }
 }
 
-async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null } = {}) {
+async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null, stayOnOrders = false } = {}) {
   if (!state.session || state.busy.role) return;
   state.busy.role = true;
   state.errors.buyer = null;
+  state.errors.orders = null;
   state.notices.buyer = null;
   render();
   try {
@@ -1131,7 +1132,11 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
     clearRoleScopedMemory();
     await refreshDrafts();
     await loadWorkspaceData({ targetLotId });
-    if (res.role === "buyer") {
+    if (res.role === "buyer" && stayOnOrders) {
+      state.hoTab = "orders";
+      state.confirmCancelOrderId = null;
+      navigate("harvests");
+    } else if (res.role === "buyer") {
       navigate("buyer");
     } else if (goHome) {
       navigate("home");
@@ -1875,9 +1880,36 @@ async function handlePlaceOrder(ev) {
   }
 }
 
+function isOrderCancellableBySession(orderId) {
+  if (!state.session || !state.session.workspace_id || !orderId) return false;
+  const order = (state.orders || []).find((o) => o && String(o.id) === String(orderId));
+  if (!order) return false;
+  if (order.workspace_id && String(order.workspace_id) !== String(state.session.workspace_id)) {
+    return false;
+  }
+  const buyer = (state.buyers || []).find((b) => b && String(b.id) === String(order.buyer_id));
+  const isStandingPlatform =
+    (buyer && buyer.buyer_type === "standing_platform") ||
+    order.status === "platform_verified_confirmed";
+  if (isStandingPlatform) {
+    return state.session.role === "buyer" && order.status === "platform_verified_confirmed";
+  }
+  if (buyer && buyer.buyer_type === "external_farmer_contact") {
+    return state.session.role === "farmer" && order.status === "offer_pending_reply";
+  }
+  return false;
+}
+
 async function handleCancelOrder(orderId) {
   if (state.busy.order || !orderId) return;
   const d = getDict(state.lang);
+  if (!isOrderCancellableBySession(orderId)) {
+    state.confirmCancelOrderId = null;
+    if (state.route === "buyer") state.errors.buyer = d.cancelRequiresBuyerRole;
+    else state.errors.orders = d.cancelRequiresBuyerRole;
+    render();
+    return;
+  }
   state.busy.order = true;
   state.errors.buyer = null;
   state.errors.orders = null;
@@ -2284,6 +2316,9 @@ appEl.addEventListener("click", async (ev) => {
     case "switch-role":
       await handleSwitchRole(btn.getAttribute("data-role"));
       break;
+    case "switch-to-buyer-orders":
+      await handleSwitchRole("buyer", { stayOnOrders: true });
+      break;
     case "switch-role-home":
       await handleSwitchRole("farmer", { goHome: true, targetLotId: state.lastCancelledLotId });
       break;
@@ -2453,10 +2488,17 @@ appEl.addEventListener("click", async (ev) => {
     case "run-inspection":
       await handleRunInspection();
       break;
-    case "cancel-order-prompt":
-      state.confirmCancelOrderId = btn.getAttribute("data-order-id");
+    case "cancel-order-prompt": {
+      const targetOrderId = btn.getAttribute("data-order-id");
+      if (!isOrderCancellableBySession(targetOrderId)) {
+        state.confirmCancelOrderId = null;
+        state.errors.orders = getDict(state.lang).cancelRequiresBuyerRole;
+      } else {
+        state.confirmCancelOrderId = targetOrderId;
+      }
       render();
       break;
+    }
     case "cancel-order-abort":
       state.confirmCancelOrderId = null;
       render();

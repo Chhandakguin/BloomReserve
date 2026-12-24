@@ -12,6 +12,7 @@ import {
 import { getDict, tFlower, tProposalStatus, tRisk } from "../i18n.js";
 import { icons } from "../icons.js";
 import {
+  buildSimpleInfeasibleSummary,
   deriveRecoveryUiPolicy,
   selectAuthoritativeExplanation,
 } from "../recovery.js";
@@ -90,14 +91,17 @@ function renderRecoveryPanel(state, lot, d) {
 }
 
 function renderProposalBody(state, prop, lot, d, policy) {
+  const trace = state.activeProposalTrace || prop.trace || null;
   const explanationText = policy.suppressDetails
     ? null
-    : selectAuthoritativeExplanation(
+    : (prop.status === "no_feasible_recovery" ? buildSimpleInfeasibleSummary(prop, trace, d) : null) ||
+      selectAuthoritativeExplanation(
         prop,
         state.lang,
         state.authoritativeTts,
         { allowStatusOverride: policy.needsReconcile }
-      );
+      ) ||
+      (prop.status === "no_feasible_recovery" ? d.infeasibleGenericSummary : null);
   const showDecisionControls = prop.status === "awaiting_farmer_approval";
   const isPlaying = state.audioPlayingId === prop.id;
   const reconcileBannerText = policy.decisionUnresolved

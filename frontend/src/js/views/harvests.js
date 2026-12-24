@@ -22,6 +22,7 @@ export function renderHarvestsOrders(state) {
   const buyersById = Object.fromEntries((state.buyers || []).map((b) => [b.id, b]));
   const lotsById = Object.fromEntries(lots.map((l) => [l.id, l]));
   const isFarmer = Boolean(state.session && state.session.role === "farmer");
+  const isBuyer = Boolean(state.session && state.session.role === "buyer");
   const externalContacts = isFarmer
     ? (state.buyers || []).filter((b) => b.buyer_type === "external_farmer_contact")
     : [];
@@ -238,22 +239,25 @@ export function renderHarvestsOrders(state) {
                          </details>
                          ${
                            isConfirmed
-                             ? confirming
-                               ? `<div class="rounded-lg bg-surface border border-risk-high p-3 flex flex-col gap-2">
-                                    <span class="font-label text-label-sm font-semibold text-on-surface">${esc(d.cancelConfirmTitle(harvestId.confirmTarget))}</span>
-                                    <div class="font-label text-label-sm text-on-surface-variant break-all tabular-nums flex flex-col gap-0.5">
-                                      <span><strong>${esc(d.lotIdLabel)}:</strong> <code>${esc(harvestId.fullLotId)}</code></span>
-                                      <span><strong>${esc(d.orderIdLabel)}:</strong> <code>${esc(harvestId.fullOrderId)}</code></span>
-                                    </div>
-                                    <span class="font-label text-label-sm text-on-surface">${esc(d.cancelNote)}</span>
-                                    <div class="flex flex-wrap gap-2">
-                                      <button type="button" data-action="cancel-order" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
-                                        class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm disabled:opacity-60">${esc(d.confirmCancel)}</button>
-                                      <button type="button" data-action="cancel-order-abort" ${state.busy.order ? "disabled" : ""} class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm disabled:opacity-60">${esc(d.keepOrder)}</button>
-                                    </div>
-                                  </div>`
-                               : `<button type="button" data-action="cancel-order-prompt" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
-                                    class="min-h-[48px] px-4 rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm self-start disabled:opacity-60">${esc(d.cancelOrder)}</button>`
+                             ? isBuyer
+                               ? confirming
+                                 ? `<div class="rounded-lg bg-surface border border-risk-high p-3 flex flex-col gap-2">
+                                      <span class="font-label text-label-sm font-semibold text-on-surface">${esc(d.cancelConfirmTitle(harvestId.confirmTarget))}</span>
+                                      <div class="font-label text-label-sm text-on-surface-variant break-all tabular-nums flex flex-col gap-0.5">
+                                        <span><strong>${esc(d.lotIdLabel)}:</strong> <code>${esc(harvestId.fullLotId)}</code></span>
+                                        <span><strong>${esc(d.orderIdLabel)}:</strong> <code>${esc(harvestId.fullOrderId)}</code></span>
+                                      </div>
+                                      <span class="font-label text-label-sm text-on-surface">${esc(d.cancelNote)}</span>
+                                      <div class="flex flex-wrap gap-2">
+                                        <button type="button" data-action="cancel-order" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
+                                          class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm disabled:opacity-60">${esc(d.confirmCancel)}</button>
+                                        <button type="button" data-action="cancel-order-abort" ${state.busy.order ? "disabled" : ""} class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm disabled:opacity-60">${esc(d.keepOrder)}</button>
+                                      </div>
+                                    </div>`
+                                 : `<button type="button" data-action="cancel-order-prompt" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
+                                      class="min-h-[48px] px-4 rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm self-start disabled:opacity-60">${esc(d.cancelOrder)}</button>`
+                               : `<button type="button" data-action="switch-to-buyer-orders" data-order-id="${esc(order.id)}" ${state.busy.role ? "disabled" : ""}
+                                    class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/40 text-on-surface font-label text-label-sm self-start disabled:opacity-60">${esc(state.busy.role ? d.roleSwitching : d.switchToBuyerToCancel)}</button>`
                              : ""
                          }
                        </article>`;

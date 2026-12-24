@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { getDict, tWeatherStatus } from "../src/js/i18n.js";
+import { buildSimpleInfeasibleSummary } from "../src/js/recovery.js";
 import { renderBuyer } from "../src/js/views/buyer.js";
+import { renderExplainability } from "../src/js/views/explainability.js";
 import { renderHarvestsOrders } from "../src/js/views/harvests.js";
 import { renderHome } from "../src/js/views/home.js";
 import { renderInfoPage } from "../src/js/views/info.js";
@@ -172,4 +174,199 @@ test("Phase F: All 5 multilingual information & policy pages render truthfully a
       assert.ok(!/instant refund|credit card|UPI payment processed|production-ready/i.test(pageHtml), `${lang}/${r}: never claims unsupported payment/refund/production readiness`);
     }
   }
+});
+
+function createStorageMock() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(String(k), String(v)),
+    removeItem: (k) => map.delete(String(k)),
+    clear: () => map.clear(),
+  };
+}
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => (String(name).toLowerCase() === "content-type" ? "application/json" : "") },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+async function flush(ticks = 16) {
+  for (let i = 0; i < ticks; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+test("Order authorization correction: Farmer cancel sends 0 POSTs, Switch-to-Buyer reloads without auto-cancel, and explicit confirmation sends 1 POST", async () => {
+  const wsId = "ws-cancel-auth";
+  let role = "farmer";
+  const cancelPosts = [];
+  let roleSwitchCalls = 0;
+  let orderStatus = "platform_verified_confirmed";
+
+  const lot = { id: "lot-ca-1", workspace_id: wsId, flower_type: "marigold", total_kg: "50.000", available_kg: "30.000", confirmed_sold_kg: "20.000", pending_external_offer_kg: "0.000", district: "Panskura", storage_condition: "shaded", version: 2 };
+  const buyer = { id: "buyer-ca-1", workspace_id: wsId, name: "Ranaghat Hub", buyer_type: "standing_platform", flower_type: "marigold", price_per_kg: "48.00", remaining_capacity_kg: "20.000", is_active: true, version: 2 };
+  const orderId = "ord-ca-1";
+
+  const ls = createStorageMock();
+  ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang: "en", onboarded: true, audioEnabled: true }));
+  const ss = createStorageMock();
+  const appListeners = new Map();
+  let html = "";
+  const appEl = {
+    get innerHTML() {
+      return html;
+    },
+    set innerHTML(v) {
+      html = String(v);
+    },
+    addEventListener(t, fn) {
+      if (!appListeners.has(t)) appListeners.set(t, []);
+      appListeners.get(t).push(fn);
+    },
+    querySelector: () => null,
+    dispatchClick(action, attrs = {}) {
+      const all = { "data-action": action, ...attrs };
+      const btn = { getAttribute: (k) => (k in all ? String(all[k]) : null) };
+      for (const fn of appListeners.get("click") || []) {
+        fn({ target: { closest: (sel) => (sel === "[data-action]" ? btn : null) }, preventDefault() {} });
+      }
+    },
+  };
+
+  globalThis.localStorage = ls;
+  globalThis.sessionStorage = ss;
+  globalThis.indexedDB = undefined;
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true, writable: true });
+  globalThis.document = { documentElement: { lang: "en" }, getElementById: (id) => (id === "app" ? appEl : null), querySelectorAll: () => [] };
+  globalThis.window = { indexedDB: undefined, location: { hash: "#harvests" }, scrollTo: () => {}, addEventListener: () => {} };
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith("/api/sessions/me")) {
+      return jsonResponse({ workspace_id: wsId, role, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+    }
+    if (u.endsWith("/api/sessions/demo/switch-role") && init.method === "POST") {
+      roleSwitchCalls += 1;
+      role = JSON.parse(init.body).role;
+      return jsonResponse({ workspace_id: wsId, role, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+    }
+    if (u.endsWith("/api/harvests")) return jsonResponse([lot]);
+    if (u.endsWith("/api/buyers")) return jsonResponse([buyer]);
+    if (u.endsWith("/api/orders")) {
+      return jsonResponse([
+        {
+          id: orderId,
+          workspace_id: wsId,
+          harvest_lot_id: lot.id,
+          buyer_id: buyer.id,
+          quantity_kg: "20.000",
+          unit_price: "48.00",
+          expected_net_inr: "900.00",
+          status: orderStatus,
+          created_at: "2026-12-24T10:00:00Z",
+        },
+      ]);
+    }
+    if (u.includes(`/api/orders/${orderId}/cancel`) && init.method === "POST") {
+      cancelPosts.push({ orderId, role });
+      orderStatus = "cancelled";
+      return jsonResponse({ order: { id: orderId, status: "cancelled" }, harvest_lot: lot, recovery_proposal_id: "prop-1", recovery_proposal: null });
+    }
+    return jsonResponse([]);
+  };
+
+  await import("../src/js/app.js?order_auth_corr=1");
+  await flush(16);
+
+  // Switch to Orders tab in Farmer mode
+  appEl.dispatchClick("ho-tab", { "data-tab": "orders" });
+  assert.ok(appEl.innerHTML.includes('data-action="switch-to-buyer-orders"'), "Farmer Orders view shows Switch to Buyer to cancel");
+  assert.ok(!appEl.innerHTML.includes('data-action="cancel-order-prompt"'), "Farmer Orders view hides Cancel Order button");
+
+  // Direct unauthorized farmer cancellation attempt sends ZERO POSTs
+  appEl.dispatchClick("cancel-order-prompt", { "data-order-id": orderId });
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderId });
+  await flush(10);
+  assert.equal(cancelPosts.length, 0, "Unauthorized farmer cancel attempt must send 0 POSTs");
+
+  // Click Switch to Buyer to cancel -> switches role, reloads orders, does NOT auto-cancel
+  appEl.dispatchClick("switch-to-buyer-orders", { "data-order-id": orderId });
+  await flush(16);
+  assert.equal(role, "buyer");
+  assert.equal(roleSwitchCalls, 1);
+  assert.equal(cancelPosts.length, 0, "Role switching must NEVER auto-cancel an order");
+  assert.ok(appEl.innerHTML.includes('data-action="cancel-order-prompt"'), "Verified Buyer mode exposes Cancel Order");
+  assert.ok(!appEl.innerHTML.includes('data-action="cancel-order"'), "Requires fresh explicit confirmation first");
+
+  // Fresh explicit confirmation in Buyer mode -> sends exactly 1 cancellation POST
+  appEl.dispatchClick("cancel-order-prompt", { "data-order-id": orderId });
+  assert.ok(appEl.innerHTML.includes('data-action="cancel-order"'));
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderId });
+  await flush(16);
+  assert.equal(cancelPosts.length, 1, "Explicit Buyer confirmation sends exactly 1 cancellation POST");
+  assert.equal(cancelPosts[0].orderId, orderId);
+  assert.equal(cancelPosts[0].role, "buyer");
+});
+
+test("Policy wording & simplified recovery summary: EN/BN/HI match Buyer-mode cancellation auth, omit 'real orders', and simplify infeasible reasons", () => {
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    assert.ok(!/real orders|আসল অর্ডার/i.test(d.buyerSub), `${lang}: buyerSub must say demo orders, not real orders`);
+    const cancelPage = renderInfoPage({ lang, session: null }, "cancellation-policy");
+    assert.ok(/Buyer mode|ক্রেতা ভূমিকায়|खरीदार भूमिका/i.test(cancelPage), `${lang}: cancellation policy explicitly states Buyer mode requirement`);
+    assert.ok(/Buyer mode|ক্রেতা ভূমিকায়|खरीदार भूमिका/i.test(d.orderWorkflowGuide), `${lang}: orderWorkflowGuide states Buyer mode requirement`);
+  }
+
+  // Simplified farmer-facing recovery summary on Home vs full details in Audit
+  const infeasibleProp = {
+    id: "prop-inf-1",
+    workspace_id: "ws-inf",
+    harvest_lot_id: "lot-inf-1",
+    status: "no_feasible_recovery",
+    confirmed_revenue_inr: "0.00",
+    projected_standing_net_inr: "0.00",
+    unconfirmed_external_offer_net_inr: "0.00",
+    fallback_remaining_kg: "50.000",
+    fallback_net_inr: "0.00",
+    total_net_inr: "0.00",
+    allocations_json: [],
+    explanation_en: "DETAILED_BACKEND_MATH_EXPLANATION",
+    explanation_bn: "বিস্তারিত_হিসাব_ব্যাখ্যা",
+    explanation_hi: "विस्तृत_गणना_व्याख्या",
+    expires_at: "2026-12-26T00:00:00Z",
+  };
+  const trace = {
+    buyer_evaluations: [
+      { buyer_id: "b1", buyer_name: "Ranaghat Hub", disposition: "rejected_ineligible", rejection_reasons: ["no_remaining_capacity"] },
+    ],
+  };
+
+  assert.equal(
+    buildSimpleInfeasibleSummary(infeasibleProp, trace, getDict("en")),
+    "No alternative buyer is available right now because eligible buyers have reached their purchasing capacity."
+  );
+
+  const farmerState = {
+    lang: "en",
+    session: { workspace_id: "ws-inf", role: "farmer", mode: "demo" },
+    harvests: [{ id: "lot-inf-1", flower_type: "marigold", total_kg: "50.000", available_kg: "50.000", confirmed_sold_kg: "0.000", pending_external_offer_kg: "0.000", version: 1 }],
+    selectedLotId: "lot-inf-1",
+    activeProposal: infeasibleProp,
+    activeProposalTrace: trace,
+    busy: {},
+    errors: {},
+    notices: {},
+  };
+
+  const homeHtml = renderHome(farmerState);
+  assert.ok(homeHtml.includes("No alternative buyer is available right now because eligible buyers have reached their purchasing capacity."), "Home shows simple farmer-facing summary");
+  assert.ok(!homeHtml.includes("DETAILED_BACKEND_MATH_EXPLANATION"), "Home keeps dense technical explanation out of summary card");
+
+  const auditHtml = renderExplainability(farmerState);
+  assert.ok(auditHtml.includes("DETAILED_BACKEND_MATH_EXPLANATION"), "View Explanation & Details retains full backend explanation");
 });

@@ -134,6 +134,35 @@ export function selectAuthoritativeExplanation(
   return proposal.explanation_bn || proposal.explanation_en || null;
 }
 
+/**
+ * Build a concise, farmer-facing localized summary for `no_feasible_recovery` using ONLY
+ * structured optimizer `buyer_evaluations` rejection reasons (never inventing reasons).
+ */
+export function buildSimpleInfeasibleSummary(proposal, trace, dict) {
+  if (!proposal || !dict) return null;
+  const evals =
+    trace && Array.isArray(trace.buyer_evaluations)
+      ? trace.buyer_evaluations
+      : proposal.trace && Array.isArray(proposal.trace.buyer_evaluations)
+        ? proposal.trace.buyer_evaluations
+        : [];
+  const reasonMap = dict.infeasibleReasons || {};
+  const counts = new Map();
+  for (const ev of evals) {
+    if (!ev || ev.disposition !== "rejected_ineligible" || !Array.isArray(ev.rejection_reasons)) continue;
+    for (const r of ev.rejection_reasons) {
+      if (typeof r === "string" && Object.prototype.hasOwnProperty.call(reasonMap, r)) {
+        counts.set(r, (counts.get(r) || 0) + 1);
+      }
+    }
+  }
+  if (counts.size === 0) {
+    return null;
+  }
+  const topReason = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0][0];
+  return dict.infeasibleSummaryBecause(reasonMap[topReason]);
+}
+
 // A terminal TTS result is evidence of status, not a replacement financial snapshot.
 export function pendingRecoveryStatus(state, prop) {
   if (state.proposalNeedsReconcile && state.reportedTerminalStatus) return state.reportedTerminalStatus;
