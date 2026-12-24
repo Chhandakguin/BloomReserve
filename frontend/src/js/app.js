@@ -1091,25 +1091,30 @@ async function handleSaveDraftOffline() {
   if (!state.session || state.session.role !== "farmer" || !wsId) return;
   if (state.pendingHarvestSubmission) return;
 
-  // P3-07: Separate "edit draft" from "new harvest" so saving a second draft never overwrites the first.
+  // P3-07: Preserve saved record with its UUID; on successful save (both new drafts and
+  // edits of existing drafts), clear editingDraftId and initialize a new working form
+  // with a fresh UUID. Never rotate IDs on failed saves.
   const isEditing =
     state.editingDraftId && String(state.editingDraftId) === String(state.harvestForm.client_request_id);
   const draftId = isEditing ? state.editingDraftId : state.harvestForm.client_request_id || crypto.randomUUID();
 
-  await saveOfflineDraft(wsId, {
-    ...state.harvestForm,
-    client_request_id: draftId,
-    sync_status: "local_draft_unconfirmed",
-    submitted_payload: null,
-  });
-  await refreshDrafts();
-  // Assign a fresh UUID for the next new harvest so subsequent edits/saves cannot overwrite this draft.
-  if (!isEditing) {
-    state.harvestForm = { ...state.harvestForm, client_request_id: crypto.randomUUID() };
+  try {
+    await saveOfflineDraft(wsId, {
+      ...state.harvestForm,
+      client_request_id: draftId,
+      sync_status: "local_draft_unconfirmed",
+      submitted_payload: null,
+    });
+    await refreshDrafts();
+    voiceReqSeq += 1;
+    state.editingDraftId = null;
+    state.harvestForm = blankHarvestForm();
+    state.notices.harvestForm = d.draftSavedMsg;
+    state.errors.harvestForm = null;
+  } catch (err) {
+    state.errors.harvestForm = err.message || "Could not save offline draft.";
+    state.notices.harvestForm = null;
   }
-  state.editingDraftId = null;
-  state.notices.harvestForm = d.draftSavedMsg;
-  state.errors.harvestForm = null;
   render();
 }
 

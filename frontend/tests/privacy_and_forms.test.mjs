@@ -632,3 +632,63 @@ test("P3-07: Two distinct offline drafts survive reload, stay workspace-isolated
     "Ambiguous failure replay must transmit the exact immutable submitted payload and UUID"
   );
 });
+
+test("P3-07 (Phase C): Save A -> edit and save A -> create B -> reload leaves exactly two distinct records", async () => {
+  const sharedIdb = new Map();
+  const wsId = "ws-p307-edit-cycle";
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "farmer", mode: "demo" });
+    if (url === "/api/harvests" || url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  const env = await bootInteractiveApp({ fetchImpl, idbBacking: sharedIdb, initialHash: "#voice" });
+
+  // 1. Save Draft A (40 kg Panskura)
+  env.getForms().harvest.setField("total_kg", "40");
+  env.getForms().harvest.setField("district", "Panskura");
+  env.getForms().harvest.setField("min_acceptable_price_per_kg", "38.00");
+  env.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+  assert.equal(sharedIdb.size, 1);
+  const [idA] = Array.from(sharedIdb.keys());
+
+  // Form should have reset to a fresh blank working form with a new UUID
+  const freshUuidAfterSaveA = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  assert.ok(freshUuidAfterSaveA && freshUuidAfterSaveA !== idA, "Working form must get a fresh UUID after saving A");
+
+  // 2. Open Draft A from Settings, edit it to 55 kg Kolaghat, and save A again
+  env.triggerHash("#settings");
+  await flush(10);
+  env.appEl.dispatchClick("submit-draft", { "data-draft-id": idA });
+  await flush(10);
+  env.getForms().harvest.setField("total_kg", "55");
+  env.getForms().harvest.setField("district", "Kolaghat");
+  env.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+
+  assert.equal(sharedIdb.size, 1, "Editing and saving A must preserve A's existing UUID");
+  assert.equal(sharedIdb.get(idA).total_kg, "55");
+  assert.equal(sharedIdb.get(idA).district, "Kolaghat");
+
+  // Working form MUST have rotated to a fresh UUID after saving edited A!
+  const freshUuidAfterEditA = env.appEl.innerHTML.match(/Idempotency ID: <code[^>]*>([^<]+)<\/code>/)?.[1];
+  assert.ok(freshUuidAfterEditA && freshUuidAfterEditA !== idA, "Working form must get a fresh UUID after editing A");
+
+  // 3. Create Draft B (80 kg Ranaghat) directly in the new working form and save
+  env.getForms().harvest.setField("total_kg", "80");
+  env.getForms().harvest.setField("district", "Ranaghat");
+  env.getForms().harvest.setField("min_acceptable_price_per_kg", "46.00");
+  env.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+
+  assert.equal(sharedIdb.size, 2, "Creating B after editing A must produce exactly two distinct records");
+
+  // 4. Reload app retaining IndexedDB -> both A (55 kg Kolaghat) and B (80 kg Ranaghat) remain distinct
+  const reloaded = await bootInteractiveApp({ fetchImpl, idbBacking: sharedIdb, initialHash: "#settings" });
+  assert.ok(reloaded.appEl.innerHTML.includes("Kolaghat"), "Edited Draft A survives reload");
+  assert.ok(reloaded.appEl.innerHTML.includes("Ranaghat"), "New Draft B survives reload");
+  assert.equal(sharedIdb.size, 2);
+});
