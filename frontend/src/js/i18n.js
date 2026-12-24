@@ -103,6 +103,22 @@ const EN = {
   projectedStanding: "Projected Standing Net",
   confirmedPlatform: "Confirmed Platform Net",
   unconfirmedExternal: "Unconfirmed External Offer",
+  historicalStandingLabel: "Historical Standing Allocation (Inactive)",
+  historicalExternalLabel: "Historical External Offer (Inactive)",
+  historicalNotice:
+    "Historical or inactive proposal — no active confirmed, projected, or external pending income is claimed from this record.",
+  historicalNetRef: "Recorded historical total (not active income)",
+  unavailable: "Unavailable",
+  netLabel: "Net",
+  reconcilingStatus:
+    "Checking latest proposal status from server — approval controls remain disabled until reconciled.",
+  reconcileFailed:
+    "Could not refresh authoritative proposal status. Decision controls remain disabled until reconciled.",
+  refreshStatus: "Refresh Status",
+  ttsStatusMismatchNotice:
+    "Server returned a newer proposal status during audio explanation. Reconciling authoritative proposal state…",
+  proposalExpiredNotice:
+    "This proposal has expired. Refreshing authoritative status from server…",
   fallbackNet: "Fallback Net (Unsold)",
   totalNet: "Total Plan Net",
   notPrepaid: "Settlement is upon delivery; unconfirmed external offers are never guaranteed revenue.",
@@ -354,6 +370,22 @@ const BN = {
   projectedStanding: "সম্ভাব্য প্ল্যাটফর্ম নিট আয়",
   confirmedPlatform: "নিশ্চিত প্ল্যাটফর্ম আয়",
   unconfirmedExternal: "অনিশ্চিত বাহ্যিক প্রস্তাব",
+  historicalStandingLabel: "পুরনো প্ল্যাটফর্ম বণ্টন (নিষ্ক্রিয়)",
+  historicalExternalLabel: "পুরনো বাহ্যিক প্রস্তাব (নিষ্ক্রিয়)",
+  historicalNotice:
+    "পুরনো বা নিষ্ক্রিয় প্রস্তাব — এটি থেকে কোনো নিশ্চিত, সম্ভাব্য বা বাহ্যিক আয় গণনা করা হয় না।",
+  historicalNetRef: "নথিভুক্ত পূর্বের মোট হিসাব (সক্রিয় আয় নয়)",
+  unavailable: "পাওয়া যায়নি",
+  netLabel: "নিট",
+  reconcilingStatus:
+    "সার্ভার থেকে প্রস্তাবের সর্বশেষ অবস্থা যাচাই হচ্ছে — নিশ্চিত না হওয়া পর্যন্ত অনুমোদন বন্ধ রাখা হয়েছে।",
+  reconcileFailed:
+    "সার্ভার থেকে সর্বশেষ অবস্থা আনা যায়নি। যাচাই সম্পন্ন না হওয়া পর্যন্ত সিদ্ধান্ত বোতাম বন্ধ থাকবে।",
+  refreshStatus: "অবস্থা রিফ্রেশ করুন",
+  ttsStatusMismatchNotice:
+    "অডিও ব্যাখ্যার সময় সার্ভারে প্রস্তাবের নতুন অবস্থা পাওয়া গেছে। তথ্য মিলিয়ে নেওয়া হচ্ছে…",
+  proposalExpiredNotice:
+    "প্রস্তাবটির মেয়াদ শেষ হয়েছে। সার্ভার থেকে সর্বশেষ অবস্থা যাচাই হচ্ছে…",
   fallbackNet: "সাধারণ বিকল্প আয় (অবিক্রীত)",
   totalNet: "মোট প্রস্তাবিত নিট আয়",
   notPrepaid: "ফুল হস্তান্তরের পর পেমেন্ট। অনিশ্চিত বাহ্যিক প্রস্তাব কখনোই নিশ্চিত আয় নয়।",

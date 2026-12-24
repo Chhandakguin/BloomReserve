@@ -3,6 +3,8 @@
  * Never performs financial optimization or floating-point recalculation.
  */
 
+import { isValidDecimalString } from "./recovery.js";
+
 export function esc(val) {
   return String(val ?? "")
     .replace(/&/g, "&amp;")
@@ -12,15 +14,15 @@ export function esc(val) {
     .replace(/'/g, "&#39;");
 }
 
-/** Format a server-supplied Decimal string as INR without rounding or re-deriving math. */
+/** Format a server-supplied Decimal string as INR without rounding or coercing missing values to zero. */
 export function fmtInr(raw) {
-  if (raw === null || raw === undefined || raw === "") return "₹0.00";
+  if (!isValidDecimalString(raw)) return "—";
   const str = String(raw).trim();
   const neg = str.startsWith("-");
   const unsigned = neg ? str.slice(1) : str;
   const [intPartRaw, fracPartRaw = "00"] = unsigned.split(".");
-  const intPart = intPartRaw.replace(/[^0-9]/g, "") || "0";
-  const fracPart = (fracPartRaw.replace(/[^0-9]/g, "") + "00").slice(0, 2);
+  const intPart = intPartRaw || "0";
+  const fracPart = (fracPartRaw + "00").slice(0, 2);
   // Indian numbering system grouping (e.g., 1,23,456.00)
   let grouped = intPart;
   if (intPart.length > 3) {
@@ -31,9 +33,9 @@ export function fmtInr(raw) {
   return `${neg ? "- " : ""}₹${grouped}.${fracPart}`;
 }
 
-/** Format a server-supplied kg Decimal string cleanly (trim trailing zeros if whole). */
+/** Format a server-supplied kg Decimal string cleanly without coercing missing values to zero. */
 export function fmtKg(raw) {
-  if (raw === null || raw === undefined || raw === "") return "0 kg";
+  if (!isValidDecimalString(raw)) return "—";
   const str = String(raw).trim();
   if (!str.includes(".")) return `${str} kg`;
   const trimmed = str.replace(/0+$/, "").replace(/\.$/, "");

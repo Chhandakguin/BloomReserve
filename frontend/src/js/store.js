@@ -34,27 +34,44 @@ export function savePrefs(patch) {
   return next;
 }
 
-/** Remember server-returned proposal IDs per workspace & lot (no list endpoint exists). */
+/** Remember server-returned proposal IDs strictly per (workspaceId, lotId).
+ *  No cross-lot `_latest` fallback is stored or permitted (P3-01).
+ */
+const FORBIDDEN_KEYS = new Set(["_latest", "__proto__", "constructor", "prototype"]);
+
+function isSafeKey(key) {
+  return typeof key === "string" && key.length > 0 && !FORBIDDEN_KEYS.has(key);
+}
+
 export function saveProposalRef(workspaceId, lotId, proposalId, trace = null) {
-  if (!workspaceId || !lotId || !proposalId) return;
+  if (!isSafeKey(workspaceId) || !isSafeKey(lotId) || !isSafeKey(proposalId)) return;
   try {
     const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
-    all[workspaceId] = all[workspaceId] || {};
-    all[workspaceId][lotId] = { proposalId, trace, savedAt: new Date().toISOString() };
-    all[workspaceId]._latest = { lotId, proposalId, trace, savedAt: new Date().toISOString() };
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(all, workspaceId) && all[workspaceId] && typeof all[workspaceId] === "object"
+        ? all[workspaceId]
+        : {};
+    wsMap[lotId] = { proposalId, lotId, workspaceId, trace, savedAt: new Date().toISOString() };
+    all[workspaceId] = wsMap;
     sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
   } catch {
     // Ignore storage errors.
   }
 }
 
-export function getProposalRef(workspaceId, lotId = null) {
-  if (!workspaceId) return null;
+export function getProposalRef(workspaceId, lotId) {
+  if (!isSafeKey(workspaceId) || !isSafeKey(lotId)) return null;
   try {
     const all = JSON.parse(sessionStorage.getItem(PROPOSAL_MAP_KEY) || "{}");
+    if (!Object.prototype.hasOwnProperty.call(all, workspaceId)) return null;
     const wsMap = all[workspaceId];
-    if (!wsMap) return null;
-    return lotId ? wsMap[lotId] || null : wsMap._latest || null;
+    if (!wsMap || typeof wsMap !== "object") return null;
+    if (!Object.prototype.hasOwnProperty.call(wsMap, lotId)) return null;
+    const ref = wsMap[lotId];
+    if (!ref || typeof ref !== "object" || !ref.proposalId) return null;
+    if (ref.workspaceId && ref.workspaceId !== workspaceId) return null;
+    if (ref.lotId && ref.lotId !== lotId) return null;
+    return ref;
   } catch {
     return null;
   }
