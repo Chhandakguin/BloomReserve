@@ -108,6 +108,7 @@ export function renderBuyer(state) {
                                <div class="flex-1 min-w-0">
                                  <h3 class="font-headline text-title-md text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.available_kg))} ${esc(d.available)}</h3>
                                  <span class="font-label text-label-sm text-on-surface-variant block">${esc(lot.district || "—")} • ${esc(d.lotShortRef(String(lot.id || "").slice(0, 8)))}</span>
+                                 <span class="font-label text-[11px] text-on-surface-variant block">${esc(d.buyerNoPhotoNote)}</span>
                                </div>
                              </div>
                              ${

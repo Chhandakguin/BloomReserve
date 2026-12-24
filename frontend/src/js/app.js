@@ -15,6 +15,7 @@ import { getDict, tErrorKey } from "./i18n.js";
 import { icons, logoSvg } from "./icons.js";
 import {
   compressImageToJpeg,
+  createThumbnailDataUrl,
   playBase64Audio,
   startAudioRecording,
   stopActiveAudio,
@@ -25,10 +26,14 @@ import {
   loadPrefs,
   persistHarvestConfirmation,
   persistHarvestSubmissionIntent,
+  persistLotThumbnail,
   readHarvestConfirmations,
   readHarvestSubmissionIntents,
+  readWorkspaceThumbnails,
   removeHarvestConfirmation,
   removeHarvestSubmissionIntent,
+  removeLotThumbnail,
+  removeWorkspaceThumbnails,
   saveOfflineDraft,
   savePrefs,
 } from "./store.js";
@@ -132,6 +137,8 @@ const state = {
   inspectLotId: null,
   inspectImage: null,
   inspectResult: null,
+  lotThumbnails: {},
+  roleSwitchDialog: null,
   lastCreatedLotId: null,
   lastCancelledByBuyer: false,
   lastCancelledLotId: null,
@@ -491,6 +498,8 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   cancelActiveRecorder();
   clearInspectionMedia({ clearError: true });
   state.inspectLotId = null;
+  state.lotThumbnails = {};
+  state.roleSwitchDialog = null;
   state.voiceResult = null;
   state.harvestForm = blankHarvestForm();
   state.editingDraftId = null;
@@ -516,6 +525,7 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   state.busy.voice = false;
   state.busy.harvestSave = false;
   if (clearWorkspaceId) {
+    removeWorkspaceThumbnails(clearWorkspaceId);
     recoveryStore.clearWorkspace(clearWorkspaceId);
     const prefix = `${clearWorkspaceId}::`;
     for (const k of Array.from(lotErrors.keys())) {
@@ -550,7 +560,10 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
     state.buyers = Array.isArray(buyers) ? buyers : [];
     state.orders = Array.isArray(orders) ? orders : [];
     if (role === "farmer") {
+      state.lotThumbnails = readWorkspaceThumbnails(wsId);
       await refreshDrafts();
+    } else {
+      state.lotThumbnails = {};
     }
 
     if (state.harvests.length > 0) {
@@ -605,7 +618,7 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
         return;
       }
       const existingEnt = recoveryStore.getEntity(wsId, boundLotId, ref.proposalId);
-      if (existingEnt && existingEnt.phase === "reconciling") {
+      if (existingEnt && existingEnt.phase === "reconciling" && existingEnt.activeRefreshSeq > 0) {
         return;
       }
       await refreshProposalById(ref.proposalId, {
@@ -620,7 +633,10 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
     if (wsSeq !== workspaceReqSeq) return;
     state.harvestListSynced = false;
     if (role === "farmer") {
+      state.lotThumbnails = readWorkspaceThumbnails(wsId);
       await refreshDrafts();
+    } else {
+      state.lotThumbnails = {};
     }
     if (err instanceof ApiError && err.status === 401) return;
     state.errors.global = err.message || "Could not refresh server data.";
@@ -766,7 +782,7 @@ function renderShell(innerHtml) {
           ${logoSvg("w-9 h-9 text-primary shrink-0", "fill-surface")}
           <span>
             <span class="font-display text-title-md text-primary leading-tight block">${esc(d.brand)}</span>
-            <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.demoBadge)} • ${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
+            <span class="font-label text-label-sm text-on-surface-variant block">${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
           </span>
         </button>
 
@@ -782,10 +798,14 @@ function renderShell(innerHtml) {
       </div>
 
       <div class="border-t border-outline/20 pt-4 flex flex-col gap-2 font-label text-label-sm text-on-surface-variant">
-        <span class="inline-flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-full ${online ? "bg-risk-low" : "bg-risk-uncertain"}"></span>
-          <span>${esc(online ? d.online : d.offline)}</span>
-        </span>
+        ${
+          !online
+            ? `<span role="status" class="inline-flex items-center gap-1.5 text-risk-uncertain font-medium">
+                 <span class="w-2 h-2 rounded-full bg-risk-uncertain"></span>
+                 <span>${esc(d.reconnecting)}</span>
+               </span>`
+            : ""
+        }
         <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
         <div class="flex flex-wrap gap-x-3 gap-y-1 pt-1">
           <button type="button" data-action="nav" data-route="how-it-works" class="text-primary underline underline-offset-4 text-left">${esc(d.infoHowItWorks.shortLabel)}</button>
@@ -804,12 +824,16 @@ function renderShell(innerHtml) {
             ${logoSvg("w-8 h-8 text-primary shrink-0", "fill-surface")}
             <span>
               <span class="font-display text-title-md text-primary leading-tight block">${esc(d.brand)}</span>
-              <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.demoBadge)} • ${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
+              <span class="font-label text-label-sm text-on-surface-variant block">${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
             </span>
           </button>
           <div class="hidden lg:flex items-center gap-3 font-label text-label-sm text-on-surface-variant">
             <span class="px-2.5 py-1 rounded-full bg-surface-container text-on-surface font-medium">${esc(isFarmer ? d.farmerView : d.buyerDemo)}</span>
-            <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
+            ${
+              !online
+                ? `<span role="status" class="px-2.5 py-1 rounded-full bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain font-medium">${esc(d.reconnecting)}</span>`
+                : ""
+            }
           </div>
           <div class="flex items-center gap-1.5">
             <button type="button" data-action="toggle-lang" class="min-h-[48px] px-3 rounded-lg bg-surface-container border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center">${esc(d.switchLangLabel)}</button>
@@ -818,13 +842,14 @@ function renderShell(innerHtml) {
             </button>
           </div>
         </div>
-        <div class="flex lg:hidden flex-wrap items-center justify-between gap-2 text-on-surface-variant font-label text-label-sm">
-          <span class="inline-flex items-center gap-1.5">
-            <span class="w-2 h-2 rounded-full ${online ? "bg-risk-low" : "bg-risk-uncertain"}"></span>
-            <span>${esc(online ? d.online : d.offline)}</span>
-          </span>
-          <span>${esc(d.lotsCount((state.harvests || []).length))}</span>
-        </div>
+        ${
+          !online
+            ? `<div role="status" class="flex lg:hidden items-center gap-1.5 text-risk-uncertain font-label text-label-sm font-medium">
+                 <span class="w-2 h-2 rounded-full bg-risk-uncertain"></span>
+                 <span>${esc(d.reconnecting)}</span>
+               </div>`
+            : ""
+        }
         ${
           state.sessionBanner
             ? `<div role="alert" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain px-3 py-2 flex flex-wrap items-center justify-between gap-2 font-label text-label-sm">
@@ -844,6 +869,21 @@ function renderShell(innerHtml) {
         ${innerHtml}
       </main>
     </div>
+
+    ${
+      state.roleSwitchDialog
+        ? `<div class="fixed inset-0 z-50 bg-on-surface/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="role-switch-dialog-title">
+             <div class="w-full max-w-sm rounded-xl bg-surface border border-outline/40 p-5 flex flex-col gap-4 shadow-lg">
+               <h2 id="role-switch-dialog-title" class="font-display text-title-lg text-primary">${esc(d.roleSwitchDialogTitle)}</h2>
+               <p class="font-body text-body-md text-on-surface">${esc(d.roleSwitchDialogBody)}</p>
+               <div class="flex flex-wrap justify-end gap-2">
+                 <button type="button" data-action="role-switch-cancel" class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-md">${esc(d.roleSwitchCancelBtn)}</button>
+                 <button type="button" data-action="role-switch-confirm" ${state.busy.role ? "disabled" : ""} class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md disabled:opacity-60">${esc(state.busy.role ? d.roleSwitching : d.roleSwitchConfirmBtn)}</button>
+               </div>
+             </div>
+           </div>`
+        : ""
+    }
 
     <nav aria-label="${esc(d.primaryNavLabel)}" class="lg:hidden fixed bottom-0 left-0 right-0 z-20 bg-surface-container border-t border-outline/40 grid ${isFarmer ? "grid-cols-4" : "grid-cols-3"}">
       ${navItems.map(([r, tab, ic, lbl, act]) => mobileNavBtn(r, tab, ic, lbl, act)).join("")}
@@ -1126,6 +1166,7 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
   render();
   try {
     const res = await api.switchDemoRole(targetRole);
+    const keepCancelledLot = targetLotId || (res.role === "farmer" ? state.lastCancelledLotId : null);
     state.session = {
       workspace_id: res.workspace_id,
       role: res.role,
@@ -1134,7 +1175,7 @@ async function handleSwitchRole(targetRole, { goHome = false, targetLotId = null
     };
     clearRoleScopedMemory();
     await refreshDrafts();
-    await loadWorkspaceData({ targetLotId });
+    await loadWorkspaceData({ targetLotId: keepCancelledLot });
     if (res.role === "buyer" && stayOnOrders) {
       state.hoTab = "orders";
       state.confirmCancelOrderId = null;
@@ -1646,6 +1687,29 @@ async function handleRunInspection() {
       return;
     }
     state.inspectResult = res;
+    // UX-04: Persist a tiny farmer-only, session-scoped thumbnail ONLY for verified flower photos.
+    if (res && res.vision_gate1_is_flower === true && res.observed_condition !== "rejected") {
+      const thumbDataUrl = await createThumbnailDataUrl(img.blob);
+      if (
+        thumbDataUrl &&
+        state.session &&
+        state.session.role === "farmer" &&
+        String(state.session.workspace_id) === String(capturedWsId) &&
+        sessionGeneration === capturedSessionGen
+      ) {
+        const saved = persistLotThumbnail(capturedWsId, capturedLotId, thumbDataUrl);
+        if (saved.ok) {
+          state.lotThumbnails = { ...state.lotThumbnails, [capturedLotId]: thumbDataUrl };
+        }
+      }
+    } else if (res && (res.vision_gate1_is_flower === false || res.observed_condition === "rejected")) {
+      removeLotThumbnail(capturedWsId, capturedLotId);
+      if (state.lotThumbnails && Object.prototype.hasOwnProperty.call(state.lotThumbnails, capturedLotId)) {
+        const nextThumbs = { ...state.lotThumbnails };
+        delete nextThumbs[capturedLotId];
+        state.lotThumbnails = nextThumbs;
+      }
+    }
     await loadWorkspaceData();
   } catch (err) {
     if (!isInspectionStillValid()) return;
@@ -2321,6 +2385,26 @@ appEl.addEventListener("click", async (ev) => {
     case "start-demo-session":
       await handleStartDemoSession();
       break;
+    case "farmer-only-prompt":
+      if (state.session && state.session.role === "buyer") {
+        state.roleSwitchDialog = { targetRole: "farmer", goHome: true, targetLotId: state.lastCancelledLotId };
+        render();
+      }
+      break;
+    case "role-switch-cancel":
+      state.roleSwitchDialog = null;
+      render();
+      break;
+    case "role-switch-confirm": {
+      const pending = state.roleSwitchDialog;
+      state.roleSwitchDialog = null;
+      if (pending && pending.targetRole === "farmer") {
+        await handleSwitchRole("farmer", { goHome: Boolean(pending.goHome), targetLotId: pending.targetLotId || null });
+      } else {
+        render();
+      }
+      break;
+    }
     case "switch-role":
       await handleSwitchRole(btn.getAttribute("data-role"));
       break;
@@ -2331,12 +2415,22 @@ appEl.addEventListener("click", async (ev) => {
       await handleSwitchRole("farmer", { goHome: true, targetLotId: state.lastCancelledLotId });
       break;
     case "open-voice":
+      if (state.session && state.session.role === "buyer") {
+        state.roleSwitchDialog = { targetRole: "farmer", goHome: false, targetLotId: null };
+        render();
+        break;
+      }
       state.errors.voice = null;
       state.errors.harvestForm = null;
       state.notices.harvestForm = null;
       navigate("voice");
       break;
     case "open-inspect": {
+      if (state.session && state.session.role === "buyer") {
+        state.roleSwitchDialog = { targetRole: "farmer", goHome: false, targetLotId: btn.getAttribute("data-lot-id") };
+        render();
+        break;
+      }
       const lotId = btn.getAttribute("data-lot-id");
       if (lotId && String(lotId) !== String(state.inspectLotId)) {
         state.inspectLotId = lotId;
@@ -2515,9 +2609,19 @@ appEl.addEventListener("click", async (ev) => {
       await handleCancelOrder(btn.getAttribute("data-order-id"));
       break;
     case "propose-recovery":
+      if (state.session && state.session.role === "buyer") {
+        state.roleSwitchDialog = { targetRole: "farmer", goHome: true, targetLotId: btn.getAttribute("data-lot-id") };
+        render();
+        break;
+      }
       await handleProposeRecovery(btn.getAttribute("data-lot-id"));
       break;
     case "propose-recovery-nav": {
+      if (state.session && state.session.role === "buyer") {
+        state.roleSwitchDialog = { targetRole: "farmer", goHome: true, targetLotId: btn.getAttribute("data-lot-id") };
+        render();
+        break;
+      }
       const lotId = btn.getAttribute("data-lot-id");
       state.selectedLotId = lotId;
       await handleProposeRecovery(lotId);
@@ -2553,7 +2657,9 @@ appEl.addEventListener("click", async (ev) => {
           await loadWorkspaceData();
         }
         state.route = resolveAllowedRoute(state.route);
-        state.notices.settings = `Verified session: ${info.role} (${info.workspace_id.slice(0, 8)}…)`;
+        const curDict = getDict(state.lang);
+        const roleText = info.role === "buyer" ? curDict.buyerDemo : curDict.farmerView;
+        state.notices.settings = `${roleText} (${info.workspace_id.slice(0, 8)}…)`;
       } catch (err) {
         state.session = null;
         clearRoleScopedMemory({ clearWorkspaceId: prevWsId });

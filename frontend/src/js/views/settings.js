@@ -53,7 +53,7 @@ export function renderSettings(state, ctx) {
       }
       <label class="flex flex-col gap-1">
         <span class="font-label text-label-sm font-semibold text-on-surface">${esc(d.speechDefault)}</span>
-        <select data-action="set-speech-lang" class="w-full">
+        <select id="settings-speech-lang" name="speech_lang" data-action="set-speech-lang" class="w-full">
           <option value="bn" ${state.speechLang === "bn" ? "selected" : ""}>বাংলা (Bengali)</option>
           <option value="hi" ${state.speechLang === "hi" ? "selected" : ""}>हिन्दी (Hindi)</option>
           <option value="en" ${state.speechLang === "en" ? "selected" : ""}>English</option>
@@ -63,16 +63,18 @@ export function renderSettings(state, ctx) {
       </label>
       <label class="flex items-center justify-between min-h-[48px] rounded-lg bg-surface px-3 cursor-pointer">
         <span class="font-label text-label-sm text-on-surface">${esc(d.audioToggle)}</span>
-        <input type="checkbox" data-action="toggle-audio-pref" ${state.audioEnabled ? "checked" : ""}>
+        <input id="settings-audio-pref" name="audio_enabled" type="checkbox" data-action="toggle-audio-pref" ${state.audioEnabled ? "checked" : ""}>
       </label>
     </section>
 
     <section class="rounded-xl bg-surface-container p-5 flex flex-col gap-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="font-headline text-title-md text-on-surface">${esc(d.networkStatusTitle)}</h2>
-        <span class="px-2.5 py-0.5 rounded-full font-label text-label-sm ${online ? "bg-risk-low-container text-on-risk-low-container border border-risk-low" : "bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain"}">
-          ${esc(online ? d.online : d.offline)}
-        </span>
+        ${
+          !online
+            ? `<span role="status" class="px-2.5 py-0.5 rounded-full font-label text-label-sm bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain">${esc(d.offline)}</span>`
+            : ""
+        }
       </div>
 
       ${
@@ -135,7 +137,7 @@ export function renderSettings(state, ctx) {
         state.session
           ? `<div class="rounded-lg bg-surface p-3 flex flex-col gap-1 font-label text-label-sm text-on-surface">
                <span><strong>${esc(d.workspaceIdLabel)}:</strong> <code class="break-all">${esc(state.session.workspace_id)}</code></span>
-               <span><strong>${esc(d.roleLabel)}:</strong> ${esc(state.session.role === "buyer" ? d.buyerDemo : d.farmerView)} (${esc(state.session.mode === "demo" ? d.demoBadge : state.session.mode)})</span>
+               <span><strong>${esc(d.roleLabel)}:</strong> ${esc(state.session.role === "buyer" ? d.buyerDemo : d.farmerView)} (${esc(state.session.mode === "demo" || state.session.mode === "demo_isolated" ? d.demoWorkspaceLabel : state.session.mode)})</span>
                <span><strong>${esc(d.expiresLabel)}:</strong> ${esc(fmtTime(state.session.expires_at))}</span>
              </div>`
           : `<div role="alert" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 font-label text-label-sm">${esc(d.sessionExpiredBanner)}</div>`

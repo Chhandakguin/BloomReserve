@@ -265,7 +265,7 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
   assert.match(auditHtml, /Estimated earnings after costs/);
   // Confirmed orders appears ONLY in the summary row with ₹0.00, NOT on the pending allocation row.
   assert.match(auditHtml, /Confirmed orders<\/span><span[^>]*>₹0\.00<\/span>/);
-  const allocSection = auditHtml.slice(auditHtml.indexOf("Allocation Breakdown"));
+  const allocSection = auditHtml.slice(auditHtml.indexOf("Buyer Breakdown"));
   assert.doesNotMatch(allocSection, /Confirmed orders/);
   assert.match(allocSection, /Estimated earnings after costs/);
   assert.doesNotMatch(auditHtml, /0 kg @ ₹0\.00\/kg/);
@@ -300,7 +300,7 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
       ],
     }),
   });
-  const approvedAllocSection = approvedHtml.slice(approvedHtml.indexOf("Allocation Breakdown"));
+  const approvedAllocSection = approvedHtml.slice(approvedHtml.indexOf("Buyer Breakdown"));
   assert.match(approvedAllocSection, /Ranaghat Hub[\s\S]*?Confirmed orders[\s\S]*?10 kg @ ₹50\.00\/kg[\s\S]*?Net ₹360\.00/);
   assert.match(approvedAllocSection, /Contai Local Trader[\s\S]*?Awaiting buyer confirmation[\s\S]*?5 kg @ ₹40\.00\/kg[\s\S]*?Net ₹200\.00/);
 
@@ -345,7 +345,7 @@ test("P3-02: 10 kg at ₹50/kg shows ₹360 projected and ₹0 confirmed before 
     assert.doesNotMatch(hAudit, /Confirmed orders/);
     assert.doesNotMatch(hAudit, /Estimated earnings after costs/);
     if (histStatus !== "no_feasible_recovery") {
-      assert.match(hAudit, /Historical allocation \(Inactive\)/);
+      assert.match(hAudit, /Previous buyer split \(Inactive\)/);
     }
   }
 });
@@ -566,7 +566,7 @@ test("Mandatory #4 (P3-09): Audit entry refetches same ID, expiry disables contr
   await flush(14);
   assert.equal(getCount, 3);
   assert.match(env.appEl.innerHTML, /AUTHORITATIVE_EXPIRED_FROM_SERVER/);
-  assert.match(env.appEl.innerHTML, /Historical allocation \(Inactive\)/);
+  assert.match(env.appEl.innerHTML, /Previous buyer split \(Inactive\)/);
   assert.doesNotMatch(env.appEl.innerHTML, /Confirmed orders/);
 });
 

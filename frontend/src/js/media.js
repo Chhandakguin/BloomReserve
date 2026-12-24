@@ -173,6 +173,49 @@ export async function compressImageToJpeg(
   }
 }
 
+/**
+ * Generate a tiny session-only JPEG thumbnail data URL (<= 64 KB) for a verified
+ * farmer flower inspection photo (UX-04). Never creates public URLs or stock images.
+ */
+export async function createThumbnailDataUrl(fileOrBlob, { maxDim = 192, quality = 0.65, maxBytes = 64 * 1024 } = {}) {
+  if (!fileOrBlob || typeof createImageBitmap !== "function" || typeof document === "undefined") {
+    return null;
+  }
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(fileOrBlob);
+    const srcW = Number(bitmap.width);
+    const srcH = Number(bitmap.height);
+    if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW <= 0 || srcH <= 0) {
+      return null;
+    }
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const dstW = Math.max(1, Math.round(srcW * scale));
+    const dstH = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx || typeof canvas.toDataURL !== "function") return null;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, dstW, dstH);
+    ctx.drawImage(bitmap, 0, 0, dstW, dstH);
+    let dataUrl = canvas.toDataURL("image/jpeg", quality);
+    if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/jpeg;base64,") && dataUrl.length <= maxBytes) {
+      return dataUrl;
+    }
+    dataUrl = canvas.toDataURL("image/jpeg", 0.45);
+    if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/jpeg;base64,") && dataUrl.length <= maxBytes) {
+      return dataUrl;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (bitmap && typeof bitmap.close === "function") bitmap.close();
+  }
+}
+
 let activeAudio = null;
 let activeAudioUrl = null;
 

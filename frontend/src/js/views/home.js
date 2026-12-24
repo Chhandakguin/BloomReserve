@@ -1,13 +1,18 @@
 /**
  * 03 Empty Farmer Home & 06 Active Farmer Home — strictly driven by real backend state.
- * Zero simulated timers, zero fake recovery proposals, zero fabricated audio playback.
+ * UX-04: Farmer-only session thumbnail (when inspected & valid flower) or localized placeholder.
+ * UX-06: 6 clear farmer metrics (Total, Buyer-reserved, Unsold, Confirmed order value gross/unpaid,
+ *        Projected backup earnings, Pending external offers).
+ * UX-08: Single consolidated recovery action button (zero duplicate buttons).
  */
 import {
+  computeGrossOrderValueInr,
   esc,
   fmtInr,
   fmtKg,
   proposalBadgeClass,
   riskBadgeClass,
+  sumKgDecimals,
 } from "../format.js";
 import { getDict, tFlower, tProposalStatus, tRisk } from "../i18n.js";
 import { icons } from "../icons.js";
@@ -17,9 +22,20 @@ import {
   selectAuthoritativeExplanation,
 } from "../recovery.js";
 
-function renderRecoveryPanel(state, lot, d) {
-  // A3: Derive all visibility & action-availability from the shared recovery policy.
-  const policy = deriveRecoveryUiPolicy(state, lot.id);
+function renderLotThumb(thumbUrl, d) {
+  if (typeof thumbUrl === "string" && thumbUrl.startsWith("data:image/jpeg;base64,")) {
+    return `<div class="relative shrink-0">
+      <img src="${esc(thumbUrl)}" alt="${esc(d.photoPreviewAlt)}" width="64" height="64" title="${esc(d.localThumbLabel)}"
+        class="w-16 h-16 rounded-lg object-cover border border-outline/25">
+    </div>`;
+  }
+  return `<div class="w-16 h-16 rounded-lg bg-surface-container border border-outline/25 flex flex-col items-center justify-center text-center px-1 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
+    ${icons.camera("w-5 h-5 opacity-70")}
+    <span class="font-label text-[10px] leading-tight mt-0.5">${esc(d.noPhotoPreview)}</span>
+  </div>`;
+}
+
+function renderRecoveryPanel(state, lot, d, policy) {
   const prop = policy.proposal;
   const busyRec = Boolean(state.busy.recovery);
   const busyRefresh = Boolean(state.busy.proposalRefresh);
@@ -61,13 +77,9 @@ function renderRecoveryPanel(state, lot, d) {
                <span>${esc(d.runRecovery)}</span>
              </button>
            </div>`
-        : renderProposalBody(state, prop, lot, d, policy)
-    }
-
-    <div class="flex flex-wrap gap-2">
-      ${
-        prop
-          ? `<button type="button" data-action="open-audit" data-proposal-id="${esc(prop.id)}" ${busyRec ? "disabled" : ""}
+        : `${renderProposalBody(state, prop, lot, d, policy)}
+           <div class="flex flex-wrap gap-2">
+             <button type="button" data-action="open-audit" data-proposal-id="${esc(prop.id)}" ${busyRec ? "disabled" : ""}
                class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center gap-2">
                <span>${esc(d.viewAudit)}</span>${icons.arrowRight("w-4 h-4")}
              </button>
@@ -79,14 +91,13 @@ function renderRecoveryPanel(state, lot, d) {
                       <span>${esc(d.refreshStatus)}</span>
                     </button>`
                  : ""
-             }`
-          : ""
-      }
-      <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${policy.canRecompute ? "" : "disabled"}
-        class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center disabled:opacity-60">
-        ${esc(d.recomputePlan)}
-      </button>
-    </div>
+             }
+             <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${policy.canRecompute ? "" : "disabled"}
+               class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center disabled:opacity-60">
+               ${esc(d.recomputePlan)}
+             </button>
+           </div>`
+    }
   </section>`;
 }
 
@@ -236,6 +247,18 @@ export function renderHome(state) {
   // 06 Active Farmer Home
   const lot = lots.find((l) => l.id === state.selectedLotId) || lots[0];
   const risk = lot.freshness_risk || "uncertain";
+  const policy = deriveRecoveryUiPolicy(state, lot.id);
+  const prop = policy.proposal;
+  const thumbUrl = (state.lotThumbnails && state.lotThumbnails[lot.id]) || null;
+
+  // UX-06: Exact Decimal-safe farmer dashboard metrics (never implying payment received)
+  const buyerReservedKg = sumKgDecimals(lot.confirmed_sold_kg || "0", lot.reserved_kg || "0") || "0.000";
+  const grossOrderValueInr = computeGrossOrderValueInr(state.orders || [], lot.id);
+  const showActivePlanMetrics = Boolean(prop && !policy.isHistorical && !policy.suppressDetails);
+  const projectedRecoveryText = showActivePlanMetrics ? fmtInr(prop.projected_standing_net_inr) : "—";
+  const pendingExternalText = showActivePlanMetrics
+    ? fmtInr(prop.unconfirmed_external_offer_net_inr)
+    : fmtKg(lot.pending_external_offer_kg);
 
   return `<div class="flex flex-col gap-6">
     <section class="flex flex-wrap items-center justify-between gap-3 border-b border-outline/20 pb-4">
@@ -257,45 +280,58 @@ export function renderHome(state) {
       }
     </section>
 
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      ${renderRecoveryPanel(state, lot, d)}
+    <section class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3" aria-label="${esc(d.activeHomeTitle)}">
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricTotalHarvest)}</span>
+        <span class="font-display text-title-lg text-on-surface tabular-nums">${esc(fmtKg(lot.total_kg))}</span>
+      </div>
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricBuyerReserved)}</span>
+        <span class="font-display text-title-lg text-risk-low tabular-nums">${esc(fmtKg(buyerReservedKg))}</span>
+      </div>
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricUnsold)}</span>
+        <span class="font-display text-title-lg text-primary tabular-nums">${esc(fmtKg(lot.available_kg))}</span>
+      </div>
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricConfirmedOrderValue)}</span>
+        <span class="font-display text-title-lg text-risk-low tabular-nums">${esc(fmtInr(grossOrderValueInr))}</span>
+        <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricConfirmedOrderNote)}</span>
+      </div>
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricProjectedRecovery)}</span>
+        <span class="font-display text-title-lg text-primary tabular-nums">${esc(projectedRecoveryText)}</span>
+        <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricProjectedRecoveryNote)}</span>
+      </div>
+      <div class="rounded-xl bg-surface-container p-3.5 flex flex-col gap-1">
+        <span class="font-label text-label-sm text-on-surface-variant">${esc(d.metricPendingExternal)}</span>
+        <span class="font-display text-title-lg text-on-surface tabular-nums">${esc(pendingExternalText)}</span>
+        <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricPendingExternalNote)}</span>
+      </div>
+    </section>
 
-      <section class="lg:col-span-5 flex flex-col gap-4">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      ${renderRecoveryPanel(state, lot, d, policy)}
+
+      <section class="lg:col-span-5 rounded-xl bg-surface-container p-5 flex flex-col gap-4">
         <div class="flex items-center gap-3">
-          <div class="w-16 h-16 rounded-lg bg-surface-container border border-outline/25 flex flex-col items-center justify-center text-center px-1 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
-            ${icons.camera("w-5 h-5 opacity-70")}
-            <span class="font-label text-[10px] leading-tight mt-0.5">${esc(d.noPhotoPreview)}</span>
-          </div>
+          ${renderLotThumb(thumbUrl, d)}
           <div class="min-w-0">
             <h2 class="font-headline text-title-lg text-primary truncate">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))}</h2>
             <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-label text-label-sm ${riskBadgeClass(risk)}">
               ${esc(tRisk(state.lang, risk))}
             </span>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3 border-y border-outline/20 py-3">
-          <div>
-            <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.available)}</span>
-            <span class="font-label text-title-md font-semibold text-primary tabular-nums">${esc(fmtKg(lot.available_kg))}</span>
-          </div>
-          <div>
-            <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.confirmed)}</span>
-            <span class="font-label text-title-md font-semibold text-risk-low tabular-nums">${esc(fmtKg(lot.confirmed_sold_kg))}</span>
-          </div>
-          <div>
-            <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.externalPending)}</span>
-            <span class="font-label text-title-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(lot.pending_external_offer_kg))}</span>
-          </div>
-          <div>
-            <span class="font-label text-label-sm text-on-surface-variant block">${esc(d.total)}</span>
-            <span class="font-label text-title-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(lot.total_kg))}</span>
+            ${
+              thumbUrl
+                ? `<span class="block font-label text-[11px] text-on-surface-variant mt-1">${esc(d.localThumbLabel)}</span>`
+                : ""
+            }
           </div>
         </div>
 
         <div class="flex flex-col gap-2">
           <button type="button" data-action="open-inspect" data-lot-id="${esc(lot.id)}"
-            class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center gap-2">
+            class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center gap-2">
             ${icons.camera("w-4 h-4")}<span>${esc(d.inspectPhoto)}</span>
           </button>
           <button type="button" data-action="open-voice" data-mode="voice"

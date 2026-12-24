@@ -65,18 +65,27 @@ export function renderHarvestsOrders(state) {
                lots.length === 0
                  ? `<div class="rounded-xl bg-surface-container p-6 text-center flex flex-col items-center gap-3">
                       <p class="font-body text-body-md text-on-surface">${esc(d.emptyHeading)}</p>
-                      <button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.speakHarvest)}</button>
+                      ${
+                        isFarmer
+                          ? `<button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.speakHarvest)}</button>`
+                          : `<button type="button" data-action="farmer-only-prompt" class="min-h-[48px] px-5 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md">${esc(d.roleSwitchConfirmBtn)}</button>`
+                      }
                     </div>`
                  : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                       ${lots
                         .map((lot) => {
                           const risk = lot.freshness_risk || "uncertain";
+                          const thumbUrl = isFarmer && state.lotThumbnails ? state.lotThumbnails[lot.id] : null;
+                          const thumbHtml =
+                            typeof thumbUrl === "string" && thumbUrl.startsWith("data:image/jpeg;base64,")
+                              ? `<img src="${esc(thumbUrl)}" alt="${esc(d.photoPreviewAlt)}" width="80" height="80" title="${esc(d.localThumbLabel)}" class="w-20 h-20 rounded-lg object-cover border border-outline/25 shrink-0">`
+                              : `<div class="w-20 h-20 rounded-lg bg-surface border border-outline/25 flex flex-col items-center justify-center text-center px-1.5 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
+                                   ${icons.camera("w-5 h-5 opacity-70")}
+                                   <span class="font-label text-[11px] leading-tight mt-1">${esc(d.noPhotoPreview)}</span>
+                                 </div>`;
                           return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-3">
                             <div class="flex items-start gap-3">
-                              <div class="w-20 h-20 rounded-lg bg-surface border border-outline/25 flex flex-col items-center justify-center text-center px-1.5 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
-                                ${icons.camera("w-5 h-5 opacity-70")}
-                                <span class="font-label text-[11px] leading-tight mt-1">${esc(d.noPhotoPreview)}</span>
-                              </div>
+                              ${thumbHtml}
                               <div class="min-w-0 flex-1">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                   <h2 class="font-headline text-title-lg text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))}</h2>
@@ -86,7 +95,7 @@ export function renderHarvestsOrders(state) {
                                 ${
                                   lot.min_acceptable_price_per_kg !== undefined
                                     ? `<span class="font-label text-label-sm text-on-surface-variant block tabular-nums">${esc(d.minSellingPriceLabel)}: ${esc(fmtInr(lot.min_acceptable_price_per_kg))}/kg • ${esc(d.fallbackNetPriceLabel)}: ${esc(fmtInr(lot.fallback_net_per_kg))}/kg</span>`
-                                    : ""
+                                    : `<span class="font-label text-[11px] text-on-surface-variant block">${esc(d.buyerNoPhotoNote)}</span>`
                                 }
                               </div>
                             </div>
@@ -95,17 +104,28 @@ export function renderHarvestsOrders(state) {
                               <div><span class="font-label text-label-sm text-on-surface-variant block">${esc(d.available)}</span><span class="font-label text-label-md font-semibold text-primary tabular-nums">${esc(fmtKg(lot.available_kg))}</span></div>
                               <div><span class="font-label text-label-sm text-on-surface-variant block">${esc(d.externalPending)}</span><span class="font-label text-label-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(lot.pending_external_offer_kg))}</span></div>
                             </div>
-                            <div class="flex flex-wrap gap-2">
-                              <button type="button" data-action="open-inspect" data-lot-id="${esc(lot.id)}" class="min-h-[48px] flex-1 px-4 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.inspectPhoto)}</button>
-                              <button type="button" data-action="propose-recovery-nav" data-lot-id="${esc(lot.id)}" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md">${esc(d.runRecovery)}</button>
-                            </div>
+                            ${
+                              isFarmer
+                                ? `<div class="flex flex-wrap gap-2">
+                                     <button type="button" data-action="open-inspect" data-lot-id="${esc(lot.id)}" class="min-h-[48px] flex-1 px-4 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.inspectPhoto)}</button>
+                                     <button type="button" data-action="propose-recovery-nav" data-lot-id="${esc(lot.id)}" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md">${esc(d.runRecovery)}</button>
+                                   </div>`
+                                : `<div class="flex flex-wrap gap-2">
+                                     <button type="button" data-action="nav" data-route="buyer" class="min-h-[48px] flex-1 px-4 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.openBuyerPortal)}</button>
+                                     <button type="button" data-action="farmer-only-prompt" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md">${esc(d.farmerOnlyActionLabel)}</button>
+                                   </div>`
+                            }
                           </article>`;
                         })
                         .join("")}
                     </div>
-                    <button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-4 rounded-md border border-outline/30 bg-surface-container text-on-surface font-label text-label-md self-start inline-flex items-center gap-1.5">
-                      ${icons.mic("w-4 h-4")}<span>${esc(d.addHarvest)}</span>
-                    </button>`
+                    ${
+                      isFarmer
+                        ? `<button type="button" data-action="open-voice" data-mode="voice" class="min-h-[48px] px-4 rounded-md border border-outline/30 bg-surface-container text-on-surface font-label text-label-md self-start inline-flex items-center gap-1.5">
+                             ${icons.mic("w-4 h-4")}<span>${esc(d.addHarvest)}</span>
+                           </button>`
+                        : ""
+                    }`
              }
              ${
                isFarmer

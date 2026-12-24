@@ -81,7 +81,7 @@ test("P3-14: Farmer views never expose raw API fields, ambiguity flags, Gate 1 b
 
   assert.ok(!inspectHtml.includes("Gate 1:"), "Must not expose Gate 1 boolean in farmer UI");
   assert.ok(!inspectHtml.includes("(v7)"), "Must not expose internal lot version number in farmer dropdown");
-  assert.ok(inspectHtml.includes("Risk of flowers spoiling"), "Uses preferred freshness risk heading");
+  assert.ok(inspectHtml.includes("Spoilage risk"), "Uses simplified spoilage risk heading");
 
   // 3. Settings view does not expose raw /api/sessions/me path
   const settingsHtml = renderSettings(

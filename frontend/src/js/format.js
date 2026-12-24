@@ -121,3 +121,58 @@ export function hasMaxDecimals(raw, maxDecimals) {
   const parts = s.split(".");
   return parts.length < 2 || parts[1].length <= maxDecimals;
 }
+
+/** Exact integer scaling helpers (zero IEEE-754 rounding drift). */
+function decimalToScaledBigInt(raw, scaleDigits) {
+  if (!isValidDecimalString(raw)) return null;
+  const s = String(raw).trim();
+  const neg = s.startsWith("-");
+  const unsigned = neg ? s.slice(1) : s;
+  const [intPart = "0", fracPart = ""] = unsigned.split(".");
+  const padded = (fracPart + "0".repeat(scaleDigits)).slice(0, scaleDigits);
+  const val = BigInt(intPart || "0") * 10n ** BigInt(scaleDigits) + BigInt(padded || "0");
+  return neg ? -val : val;
+}
+
+export function formatScaledBigInt(val, scaleDigits) {
+  const neg = val < 0n;
+  const abs = neg ? -val : val;
+  const divisor = 10n ** BigInt(scaleDigits);
+  const intPart = abs / divisor;
+  const fracPart = String(abs % divisor).padStart(scaleDigits, "0");
+  return `${neg ? "-" : ""}${intPart}.${fracPart}`;
+}
+
+export function sumKgDecimals(...values) {
+  let total = 0n;
+  let seen = false;
+  for (const v of values) {
+    const milli = decimalToScaledBigInt(v, 3);
+    if (milli !== null) {
+      total += milli;
+      seen = true;
+    }
+  }
+  return seen ? formatScaledBigInt(total, 3) : null;
+}
+
+/**
+ * Compute exact gross confirmed platform order value (quantity_kg * unit_price)
+ * for a given harvest lot using BigInt scaled arithmetic (half-up to paise).
+ * Never implies payment has been received.
+ */
+export function computeGrossOrderValueInr(orders, lotId) {
+  if (!Array.isArray(orders) || !lotId) return "0.00";
+  let totalMilliPaise = 0n;
+  for (const o of orders) {
+    if (!o || o.status !== "platform_verified_confirmed") continue;
+    if (String(o.harvest_lot_id) !== String(lotId)) continue;
+    const qMilli = decimalToScaledBigInt(o.quantity_kg, 3);
+    const pPaise = decimalToScaledBigInt(o.unit_price, 2);
+    if (qMilli !== null && pPaise !== null && qMilli > 0n && pPaise >= 0n) {
+      totalMilliPaise += qMilli * pPaise;
+    }
+  }
+  const roundedPaise = (totalMilliPaise + 500n) / 1000n;
+  return formatScaledBigInt(roundedPaise, 2);
+}

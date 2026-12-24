@@ -9,6 +9,9 @@ const PROPOSAL_MAP_KEY = "bloomreserve_proposals_v1";
 const DECISION_MARKER_KEY = "bloomreserve_decision_markers_v1";
 const DRAFT_INTENT_KEY = "bloomreserve_draft_intents_v1";
 const DRAFT_CONFIRM_KEY = "bloomreserve_draft_confirmations_v1";
+const LOT_THUMBS_KEY = "bloomreserve_lot_thumbs_v1";
+const MAX_THUMB_BYTES = 64 * 1024;
+const MAX_THUMBS_PER_WS = 20;
 const DB_NAME = "bloomreserve_offline_v1";
 const DB_VERSION = 1;
 const DRAFT_STORE = "harvest_drafts";
@@ -35,6 +38,118 @@ export function savePrefs(patch) {
     // Ignore storage quota errors in restricted browsers.
   }
   return next;
+}
+
+/**
+ * Privacy-preserving, session-scoped, workspace-isolated lot thumbnail store (UX-04).
+ * - Stored strictly in sessionStorage (clears when tab closes or workspace changes).
+ * - Never read or rendered in Buyer role; never exposed via public URLs.
+ */
+export function persistLotThumbnail(workspaceId, lotId, dataUrl) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) {
+    return { ok: false, error: "invalid_key" };
+  }
+  if (
+    typeof dataUrl !== "string" ||
+    !dataUrl.startsWith("data:image/jpeg;base64,") ||
+    dataUrl.length > MAX_THUMB_BYTES
+  ) {
+    return { ok: false, error: "invalid_thumbnail" };
+  }
+  try {
+    const raw = sessionStorage.getItem(LOT_THUMBS_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    const safeAll = all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(safeAll, workspaceId) &&
+      safeAll[workspaceId] &&
+      typeof safeAll[workspaceId] === "object" &&
+      !Array.isArray(safeAll[workspaceId])
+        ? { ...safeAll[workspaceId] }
+        : {};
+    wsMap[lotId] = dataUrl;
+    const keys = Object.keys(wsMap);
+    if (keys.length > MAX_THUMBS_PER_WS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_THUMBS_PER_WS)) {
+        delete wsMap[oldKey];
+      }
+    }
+    safeAll[workspaceId] = wsMap;
+    sessionStorage.setItem(LOT_THUMBS_KEY, JSON.stringify(safeAll));
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_write_failed" };
+  }
+}
+
+export function readWorkspaceThumbnails(workspaceId) {
+  if (!isSafeStorageKey(workspaceId)) return {};
+  try {
+    const raw = sessionStorage.getItem(LOT_THUMBS_KEY);
+    if (!raw) return {};
+    const all = JSON.parse(raw);
+    if (!all || typeof all !== "object" || Array.isArray(all)) return {};
+    if (!Object.prototype.hasOwnProperty.call(all, workspaceId)) return {};
+    const wsMap = all[workspaceId];
+    if (!wsMap || typeof wsMap !== "object" || Array.isArray(wsMap)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(wsMap)) {
+      if (
+        isSafeStorageKey(k) &&
+        typeof v === "string" &&
+        v.startsWith("data:image/jpeg;base64,") &&
+        v.length <= MAX_THUMB_BYTES
+      ) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function removeLotThumbnail(workspaceId, lotId) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) return;
+  try {
+    const raw = sessionStorage.getItem(LOT_THUMBS_KEY);
+    if (!raw) return;
+    const all = JSON.parse(raw);
+    if (
+      all &&
+      typeof all === "object" &&
+      !Array.isArray(all) &&
+      Object.prototype.hasOwnProperty.call(all, workspaceId) &&
+      all[workspaceId] &&
+      typeof all[workspaceId] === "object" &&
+      Object.prototype.hasOwnProperty.call(all[workspaceId], lotId)
+    ) {
+      delete all[workspaceId][lotId];
+      sessionStorage.setItem(LOT_THUMBS_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // Ignore storage cleanup errors.
+  }
+}
+
+export function removeWorkspaceThumbnails(workspaceId) {
+  if (!isSafeStorageKey(workspaceId)) return;
+  try {
+    const raw = sessionStorage.getItem(LOT_THUMBS_KEY);
+    if (!raw) return;
+    const all = JSON.parse(raw);
+    if (
+      all &&
+      typeof all === "object" &&
+      !Array.isArray(all) &&
+      Object.prototype.hasOwnProperty.call(all, workspaceId)
+    ) {
+      delete all[workspaceId];
+      sessionStorage.setItem(LOT_THUMBS_KEY, JSON.stringify(all));
+    }
+  } catch {
+    // Ignore storage cleanup errors.
+  }
 }
 
 /**

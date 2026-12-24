@@ -348,7 +348,7 @@ test("Policy wording & simplified recovery summary: EN/BN/HI match Buyer-mode ca
 
   assert.equal(
     buildSimpleInfeasibleSummary(infeasibleProp, trace, getDict("en")),
-    "No alternative buyer is available right now because eligible buyers have reached their purchasing capacity."
+    "No backup buyer is available right now because eligible buyers have reached their purchasing capacity."
   );
 
   const farmerState = {
@@ -364,7 +364,7 @@ test("Policy wording & simplified recovery summary: EN/BN/HI match Buyer-mode ca
   };
 
   const homeHtml = renderHome(farmerState);
-  assert.ok(homeHtml.includes("No alternative buyer is available right now because eligible buyers have reached their purchasing capacity."), "Home shows simple farmer-facing summary");
+  assert.ok(homeHtml.includes("No backup buyer is available right now because eligible buyers have reached their purchasing capacity."), "Home shows simple farmer-facing summary");
   assert.ok(!homeHtml.includes("DETAILED_BACKEND_MATH_EXPLANATION"), "Home keeps dense technical explanation out of summary card");
 
   const auditHtml = renderExplainability(farmerState);
@@ -480,7 +480,7 @@ test("Codex Blocker 2: Mixed rejection reasons are order-invariant and non-gener
   const bnTrip = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalTrip] }, getDict("bn"));
   const hiTrip = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalTrip] }, getDict("hi"));
 
-  assert.ok(enTrip.includes("After transport costs, this offer would earn the same as or less than your fallback."), "EN trip-cost preserves equality");
+  assert.ok(enTrip.includes("After transport costs, this offer would earn the same as or less than your backup price."), "EN trip-cost preserves equality");
   assert.ok(bnTrip.includes("সমান বা তার কম"), "BN trip-cost preserves equality");
   assert.ok(hiTrip.includes("बराबर या उससे कम"), "HI trip-cost preserves equality");
 });
