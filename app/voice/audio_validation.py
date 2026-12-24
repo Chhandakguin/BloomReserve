@@ -160,19 +160,48 @@ def sniff_audio_container(raw_bytes: bytes) -> str:
     )
 
 
+_WAV_READ_CHUNK_FRAMES = 4096
+
+
 def _parse_wav_metadata(raw_bytes: bytes) -> tuple[float, int, int]:
     try:
         with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
             channels = wf.getnchannels()
             sample_rate = wf.getframerate()
+            sample_width = wf.getsampwidth()
             frames = wf.getnframes()
+
+            if channels <= 0 or sample_rate <= 0 or sample_width <= 0 or frames <= 0:
+                raise InvalidAudioUploadError(
+                    "WAV audio contains zero playable audio frames or invalid sample rate."
+                )
+
+            frame_size = channels * sample_width
+            expected_pcm_bytes = frames * frame_size
+            if expected_pcm_bytes > len(raw_bytes):
+                raise InvalidAudioUploadError(
+                    "Truncated WAV audio stream: declared PCM frame data exceeds uploaded file size."
+                )
+
+            actual_pcm_bytes = 0
+            remaining_frames = frames
+            while remaining_frames > 0:
+                to_read = min(_WAV_READ_CHUNK_FRAMES, remaining_frames)
+                chunk = wf.readframes(to_read)
+                if not chunk:
+                    break
+                actual_pcm_bytes += len(chunk)
+                remaining_frames -= to_read
+
+            if actual_pcm_bytes < expected_pcm_bytes:
+                raise InvalidAudioUploadError(
+                    "Truncated WAV audio stream: available PCM audio bytes are fewer than declared frames."
+                )
+    except InvalidAudioUploadError:
+        raise
     except (wave.Error, EOFError, struct.error) as exc:
         raise InvalidAudioUploadError("Corrupt or unreadable WAV audio stream.") from exc
 
-    if channels <= 0 or sample_rate <= 0 or frames <= 0:
-        raise InvalidAudioUploadError(
-            "WAV audio contains zero playable audio frames or invalid sample rate."
-        )
     duration = frames / float(sample_rate)
     return duration, sample_rate, channels
 

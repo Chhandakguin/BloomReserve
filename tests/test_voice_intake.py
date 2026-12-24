@@ -899,3 +899,69 @@ def test_voice_auth_role_rate_limit_upload_bounds_and_double_failure() -> None:
     finally:
         client.__exit__(None, None, None)
         engine.dispose()
+
+
+def test_truncated_and_header_only_wav_rejected_before_stt_calls() -> None:
+    """P2-03 regression: reject header-only and partially truncated WAVs with 422 before STT."""
+    valid_wav = _make_wav_bytes(duration_sec=1.0, sample_rate=16000)
+    assert len(valid_wav) == 44 + 32000
+
+    # 1. Header-only 44-byte WAV (declares 16000 frames / 32000 bytes, 0 actual PCM bytes)
+    header_only_wav = valid_wav[:44]
+    with pytest.raises(InvalidAudioUploadError, match="Truncated WAV"):
+        validate_and_normalize_audio(header_only_wav, declared_content_type="audio/wav")
+
+    # 2. Partially truncated WAV (half of declared PCM bytes missing)
+    partial_wav = valid_wav[: 44 + 16000]
+    with pytest.raises(InvalidAudioUploadError, match="Truncated WAV"):
+        validate_and_normalize_audio(partial_wav, declared_content_type="audio/wav")
+
+    # 3. Single-byte mid-frame truncation (missing final 1 byte of last frame)
+    off_by_one_wav = valid_wav[:-1]
+    with pytest.raises(InvalidAudioUploadError, match="Truncated WAV"):
+        validate_and_normalize_audio(off_by_one_wav, declared_content_type="audio/wav")
+
+    # 4. Valid WAV with trailing metadata chunk after complete PCM data + 30.0s boundary preserved
+    trailing_chunk = b"JUNK" + struct.pack("<I", 4) + b"\x00\x00\x00\x00"
+    valid_with_trailing = bytearray(valid_wav + trailing_chunk)
+    struct.pack_into("<I", valid_with_trailing, 4, len(valid_with_trailing) - 8)
+    validated_trailing = validate_and_normalize_audio(bytes(valid_with_trailing))
+    assert validated_trailing.detected_container == "wav"
+    assert validated_trailing.duration_seconds == pytest.approx(1.0, abs=0.01)
+
+    boundary_30s = validate_and_normalize_audio(
+        _make_wav_bytes(duration_sec=30.0, sample_rate=8000), max_duration_seconds=30.0
+    )
+    assert boundary_30s.duration_seconds == pytest.approx(30.0, abs=0.01)
+    with pytest.raises(InvalidAudioUploadError):
+        validate_and_normalize_audio(
+            _make_wav_bytes(duration_sec=30.5, sample_rate=8000), max_duration_seconds=30.0
+        )
+
+    # 5. End-to-end POST /api/voice/stt-extract rejects truncated WAVs with 422 & zero STT calls
+    primary = FakeSTTClient([])
+    fallback = FakeSTTClient([])
+    extractor = FakeExtractionClient([])
+    client, headers, engine = _setup_farmer_client(
+        stt_primary=primary,
+        stt_fallback=fallback,
+        extraction_client=extractor,
+    )
+    try:
+        for bad_name, bad_bytes in (
+            ("header_only.wav", header_only_wav),
+            ("partial.wav", partial_wav),
+            ("off_by_one.wav", off_by_one_wav),
+        ):
+            resp = client.post(
+                "/api/voice/stt-extract",
+                headers=headers,
+                files={"audio": (bad_name, bad_bytes, "audio/wav")},
+            )
+            assert resp.status_code == 422
+        assert len(primary.calls) == 0
+        assert len(fallback.calls) == 0
+        assert len(extractor.calls) == 0
+    finally:
+        client.__exit__(None, None, None)
+        engine.dispose()
