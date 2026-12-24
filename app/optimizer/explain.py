@@ -409,10 +409,15 @@ def build_status_aware_explanations_for_proposal(
     proposal: RecoveryProposal,
     *,
     now: datetime | None = None,
+    effective_status: EffectiveProposalStatus | None = None,
     stale_reasons: list[str] | None = None,
 ) -> LocalizedExplanations:
     """Build status-aware EN/BN/HI explanations reflecting the proposal's current lifecycle state."""
-    eff_status = resolve_effective_proposal_status(proposal, now=now)
+    eff_status = (
+        effective_status
+        if effective_status is not None
+        else resolve_effective_proposal_status(proposal, now=now)
+    )
     m = extract_proposal_metrics(proposal)
 
     orig_s = _fmt_kg(m.original_kg)
@@ -564,6 +569,7 @@ def resolve_proposal_explanations(
     proposal: RecoveryProposal,
     *,
     now: datetime | None = None,
+    effective_status: EffectiveProposalStatus | None = None,
 ) -> LocalizedExplanations:
     """Return status-accurate EN/BN/HI explanations for any proposal at read/TTS time.
 
@@ -573,8 +579,14 @@ def resolve_proposal_explanations(
       `stale_rejected`, `expired`), always computes status-accurate explanations so
       stale pre-approval text can never misrepresent current status.
     """
-    eff_status = resolve_effective_proposal_status(proposal, now=now)
-    computed = build_status_aware_explanations_for_proposal(proposal, now=now)
+    eff_status = (
+        effective_status
+        if effective_status is not None
+        else resolve_effective_proposal_status(proposal, now=now)
+    )
+    computed = build_status_aware_explanations_for_proposal(
+        proposal, effective_status=eff_status
+    )
     if eff_status in ("awaiting_farmer_approval", "no_feasible_recovery"):
         m = extract_proposal_metrics(proposal)
         qty_consistent = Decimal(str(proposal.unallocated_kg)).quantize(_KG_QUANTUM) == m.original_kg
@@ -599,9 +611,14 @@ def build_spoken_explanation_for_proposal(
     *,
     language: str = "bn-IN",
     now: datetime | None = None,
+    effective_status: EffectiveProposalStatus | None = None,
 ) -> str:
     """Build a concise, status-aware exact-Decimal spoken summary from a `RecoveryProposal`."""
-    eff_status = resolve_effective_proposal_status(proposal, now=now)
+    eff_status = (
+        effective_status
+        if effective_status is not None
+        else resolve_effective_proposal_status(proposal, now=now)
+    )
     m = extract_proposal_metrics(proposal)
 
     total_s = _clean_spoken_dec(m.total_net_inr)

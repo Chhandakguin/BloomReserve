@@ -23,10 +23,12 @@ from app.auth.dependencies import (
 )
 from app.auth.tokens import SessionContext
 from app.config import Settings
-from app.db.models import RecoveryProposal
+from app.db.models import RecoveryProposal, RecoveryProposalStatus
 from app.db.session import get_db
 from app.optimizer import (
+    EffectiveProposalStatus,
     build_spoken_explanation_for_proposal,
+    resolve_effective_proposal_status,
     resolve_proposal_explanations,
 )
 from app.vision.rate_limit import SlidingWindowRateLimiter
@@ -279,6 +281,7 @@ def synthesize_voice_explanation(
     """Synthesize authenticated Bengali (or Hindi) audio via Gnani Timbre v3 with text fallback (BR12)."""
     full_text: str | None = payload.text
     spoken_text: str | None = payload.text
+    api_proposal_status: RecoveryProposalStatus | Literal["expired"] | None = None
     if payload.proposal_id is not None:
         proposal = db.get(RecoveryProposal, payload.proposal_id)
         if proposal is None:
@@ -292,13 +295,21 @@ def synthesize_voice_explanation(
         except HTTPException:
             db.rollback()
             raise
-        resolved_expl = resolve_proposal_explanations(proposal)
+        # Resolve effective proposal status ONCE so `proposal_status`, `text`, and `spoken_text`
+        # always agree even at the exact expiration boundary.
+        eff_status: EffectiveProposalStatus = resolve_effective_proposal_status(proposal)
+        api_proposal_status = (
+            "expired" if eff_status == "expired" else RecoveryProposalStatus(eff_status)
+        )
+        resolved_expl = resolve_proposal_explanations(
+            proposal, effective_status=eff_status
+        )
         if payload.language == "hi-IN":
             full_text = resolved_expl.explanation_hi
         else:
             full_text = resolved_expl.explanation_bn
         spoken_text = build_spoken_explanation_for_proposal(
-            proposal, language=payload.language
+            proposal, language=payload.language, effective_status=eff_status
         )
         # Release any DB read transaction strictly before external TTS I/O.
         db.rollback()
@@ -326,6 +337,7 @@ def synthesize_voice_explanation(
     if tts_client is None:
         return VoiceTTSResponse(
             proposal_id=payload.proposal_id,
+            proposal_status=api_proposal_status,
             language=payload.language,
             text=full_text,
             spoken_text=spoken_text,
@@ -345,6 +357,7 @@ def synthesize_voice_explanation(
     except VoiceMalformedResponseError:
         return VoiceTTSResponse(
             proposal_id=payload.proposal_id,
+            proposal_status=api_proposal_status,
             language=payload.language,
             text=full_text,
             spoken_text=spoken_text,
@@ -356,6 +369,7 @@ def synthesize_voice_explanation(
     except VoiceOperationError:
         return VoiceTTSResponse(
             proposal_id=payload.proposal_id,
+            proposal_status=api_proposal_status,
             language=payload.language,
             text=full_text,
             spoken_text=spoken_text,
@@ -367,6 +381,7 @@ def synthesize_voice_explanation(
 
     return VoiceTTSResponse(
         proposal_id=payload.proposal_id,
+        proposal_status=api_proposal_status,
         language=payload.language,
         text=full_text,
         spoken_text=spoken_text,

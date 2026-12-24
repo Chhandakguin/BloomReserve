@@ -17,11 +17,14 @@ from decimal import Decimal
 import uuid
 
 from fastapi.testclient import TestClient
+import pytest
 
+from app.api.schemas import RecoveryProposalResponse
 from app.config import Settings
 from app.db.models import BuyerType, RecoveryProposal, RecoveryProposalStatus, TriggerReason
 from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
+import app.optimizer.explain as explain_mod
 from app.optimizer import (
     build_spoken_explanation_for_proposal,
     extract_proposal_metrics,
@@ -293,6 +296,7 @@ def test_end_to_end_lifecycle_updates_stored_explanations_and_tts_for_reject_sta
             db.commit()
 
         p3_exp = client.get(f"/api/recovery/{p3['id']}", headers=fh).json()
+        assert p3_exp["status"] == "expired"
         assert p3_exp["confirmed_revenue_inr"] == "0.00"
         assert p3_exp["projected_standing_net_inr"] == "0.00"
         assert p3_exp["unconfirmed_external_offer_net_inr"] == "0.00"
@@ -300,11 +304,26 @@ def test_end_to_end_lifecycle_updates_stored_explanations_and_tts_for_reject_sta
         assert "মেয়াদ শেষ" in p3_exp["explanation_bn"]
         assert "समय-सीमा समाप्त" in p3_exp["explanation_hi"]
 
+        # DB state machine stays untouched (`awaiting_farmer_approval`) on passive read
+        with session_factory() as db:
+            db_p3_read = db.get(RecoveryProposal, uuid.UUID(p3["id"]))
+            assert db_p3_read is not None
+            assert db_p3_read.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL.value
+
         tts_exp = client.post(
             "/api/voice/tts", headers=fh, json={"proposal_id": p3["id"], "language": "hi-IN"}
         ).json()
+        assert tts_exp["proposal_status"] == "expired"
         assert "समय-सीमा समाप्त" in tts_exp["text"]
         assert "स्वीकृत नहीं किया जा सकता" in tts_exp["spoken_text"]
+
+        # Expired proposal MUST NOT be approvable -> 409 stale_rejected with proposal_expired & 0 orders
+        r_exp_approve = client.post(f"/api/recovery/{p3['id']}/approve", headers=fh)
+        assert r_exp_approve.status_code == 409
+        assert r_exp_approve.json()["detail"]["proposal_status"] == "stale_rejected"
+        assert "proposal_expired" in r_exp_approve.json()["detail"]["reasons"]
+        assert client.get("/api/orders", headers=fh).json() == []
+        assert client.get(f"/api/recovery/{p3['id']}", headers=fh).json()["status"] == "stale_rejected"
 
         # 5. Approved Proposal -> confirmed standing revenue, 0.00 projected, external still unconfirmed
         p4 = client.post(f"/api/recovery/{lot_id}/propose", headers=fh).json()
@@ -322,8 +341,77 @@ def test_end_to_end_lifecycle_updates_stored_explanations_and_tts_for_reject_sta
         tts_app = client.post(
             "/api/voice/tts", headers=fh, json={"proposal_id": p4["id"], "language": "bn-IN"}
         ).json()
+        assert tts_app["proposal_status"] == "approved_executed"
         assert "1130 টাকা নিশ্চিত হয়েছে" in tts_app["spoken_text"]
         assert "650 টাকা অপেক্ষমাণ" in tts_app["spoken_text"]
         assert "50 কেজির মধ্যে 40 কেজি" in tts_app["spoken_text"]
 
+    engine.dispose()
+
+
+def test_single_effective_status_resolution_prevents_expiry_boundary_split_brain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-02 re-audit: resolve effective status ONCE per response & TTS call at expiry boundary."""
+    boundary_exp = datetime(2026, 12, 24, 15, 0, 0, tzinfo=timezone.utc)
+    prop = _make_40_alloc_10_rem_proposal(
+        status=RecoveryProposalStatus.AWAITING_FARMER_APPROVAL,
+        expires_at=boundary_exp,
+        unallocated_kg_field=Decimal("50.000"),
+    )
+
+    # Clock ticks from 1s BEFORE expiry on call 1 to 1s AFTER expiry on call 2.
+    # If status were resolved twice, status/revenue would be pending while explanation would be expired!
+    clock_ticks = [
+        boundary_exp - timedelta(seconds=1),
+        boundary_exp + timedelta(seconds=1),
+    ]
+    calls = 0
+
+    def ticking_utcnow() -> datetime:
+        nonlocal calls
+        val = clock_ticks[min(calls, len(clock_ticks) - 1)]
+        calls += 1
+        return val
+
+    monkeypatch.setattr(explain_mod, "utcnow", ticking_utcnow)
+
+    resp = RecoveryProposalResponse.from_orm_proposal(prop)
+    assert calls == 1
+    assert resp.status == RecoveryProposalStatus.AWAITING_FARMER_APPROVAL
+    assert resp.projected_standing_net_inr == Decimal("1180.00")
+    assert "pending" in (resp.explanation_en or "").lower()
+    assert "expired" not in (resp.explanation_en or "").lower()
+
+    # Next call sees post-expiry tick -> status="expired", zero revenues, and expired explanations agree!
+    resp_exp = RecoveryProposalResponse.from_orm_proposal(prop)
+    assert calls == 2
+    assert resp_exp.status == "expired"
+    assert resp_exp.confirmed_revenue_inr == Decimal("0.00")
+    assert resp_exp.projected_standing_net_inr == Decimal("0.00")
+    assert resp_exp.unconfirmed_external_offer_net_inr == Decimal("0.00")
+    assert "expired" in (resp_exp.explanation_en or "").lower()
+
+    # Also verify POST /api/voice/tts resolves effective status ONCE per request
+    engine = create_db_engine("sqlite:///:memory:")
+    session_factory = create_session_factory(engine)
+    settings = Settings(app_env="test", database_url="sqlite:///:memory:")
+    app = create_app(engine=engine, settings=settings, tts_client=None)
+    with TestClient(app) as client:
+        fh, _bh, lot_id, _sb = _setup_workspace_with_50kg_split(client)
+        p = client.post(f"/api/recovery/{lot_id}/propose", headers=fh).json()
+        with session_factory() as db:
+            db_p = db.get(RecoveryProposal, uuid.UUID(p["id"]))
+            assert db_p is not None
+            db_p.expires_at = boundary_exp
+            db.commit()
+
+        calls = 0
+        tts_r = client.post(
+            "/api/voice/tts", headers=fh, json={"proposal_id": p["id"], "language": "bn-IN"}
+        ).json()
+        assert calls == 1
+        assert tts_r["proposal_status"] == "awaiting_farmer_approval"
+        assert "মেয়াদ শেষ" not in tts_r["text"]
+        assert "মেয়াদ শেষ" not in tts_r["spoken_text"]
     engine.dispose()

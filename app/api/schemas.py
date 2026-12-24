@@ -366,7 +366,7 @@ class RecoveryProposalResponse(BaseModel):
     harvest_lot_id: uuid.UUID
     trigger_reason: TriggerReason
     unallocated_kg: Decimal
-    status: RecoveryProposalStatus
+    status: RecoveryProposalStatus | Literal["expired"]
     allocations_json: list[dict[str, Any]]
     total_net_inr: Decimal
     fallback_remaining_kg: Decimal
@@ -387,6 +387,7 @@ class RecoveryProposalResponse(BaseModel):
         proposal: RecoveryProposal,
         *,
         trace: dict[str, Any] | None = None,
+        now: datetime | None = None,
     ) -> RecoveryProposalResponse:
         from app.optimizer.explain import (
             extract_proposal_metrics,
@@ -394,9 +395,13 @@ class RecoveryProposalResponse(BaseModel):
             resolve_proposal_explanations,
         )
 
-        eff_status = resolve_effective_proposal_status(proposal)
+        # Resolve effective status ONCE per response so status, revenue fields,
+        # and trilingual explanations can never diverge at expiry boundaries.
+        eff_status = resolve_effective_proposal_status(proposal, now=now)
         metrics = extract_proposal_metrics(proposal)
-        explanations = resolve_proposal_explanations(proposal)
+        explanations = resolve_proposal_explanations(
+            proposal, effective_status=eff_status
+        )
 
         if eff_status == "approved_executed":
             confirmed = metrics.standing_net_inr
@@ -413,13 +418,17 @@ class RecoveryProposalResponse(BaseModel):
             projected_standing = Decimal("0.00")
             external_pending = Decimal("0.00")
 
+        api_status: RecoveryProposalStatus | Literal["expired"] = (
+            "expired" if eff_status == "expired" else RecoveryProposalStatus(eff_status)
+        )
+
         return cls(
             id=proposal.id,
             workspace_id=proposal.workspace_id,
             harvest_lot_id=proposal.harvest_lot_id,
             trigger_reason=TriggerReason(proposal.trigger_reason),
             unallocated_kg=proposal.unallocated_kg,
-            status=RecoveryProposalStatus(proposal.status),
+            status=api_status,
             allocations_json=proposal.allocations_json,
             total_net_inr=proposal.total_net_inr,
             fallback_remaining_kg=proposal.fallback_remaining_kg,
@@ -543,6 +552,7 @@ class VoiceTTSResponse(BaseModel):
     """Response contract for `POST /api/voice/tts` with guaranteed text fallback."""
 
     proposal_id: uuid.UUID | None = None
+    proposal_status: RecoveryProposalStatus | Literal["expired"] | None = None
     language: Literal["bn-IN", "hi-IN"]
     text: str
     spoken_text: str
