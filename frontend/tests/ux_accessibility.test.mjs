@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildExternalContactPayload } from "../src/js/external_contacts.js";
 import { getDict, SHARED_I18N_ALLOWLIST, tAmbiguityFlag, tErrorKey, tFieldName, tWeatherStatus } from "../src/js/i18n.js";
+import { renderHarvestsOrders } from "../src/js/views/harvests.js";
 import { renderInspection } from "../src/js/views/inspection.js";
 import { renderSettings } from "../src/js/views/settings.js";
 import { renderVoice } from "../src/js/views/voice.js";
@@ -600,4 +601,151 @@ test("P3-16 (Contact form continuity): invalid phone keeps form open, preserves 
   assert.ok(!env.appEl.innerHTML.includes("Unsaved Draft Trader"), "contactFormDraft cleared on role switch");
   assert.ok(!/<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(env.appEl.innerHTML), "Draft closed after role switch");
   assert.ok(!env.appEl.innerHTML.includes('id="ext-err-phone"'), "Validation errors cleared after role switch");
+});
+
+test("P3-14 (Final localization): Voice HI never leaks BN confirmation, harvest prices & humidity localize across EN/BN/HI, and EN->BN->HI->EN preserves form values & prefs", async () => {
+  const farmerSession = { workspace_id: "ws-p314-final", role: "farmer", mode: "demo", expires_at: "2026-12-26T00:00:00Z" };
+
+  // 1. Voice confirmation in HI with both BN & EN strings + Bengali confirmation_audio
+  const voiceStateBase = {
+    speechLang: "hi",
+    session: farmerSession,
+    harvestForm: {
+      client_request_id: "uuid-voice-hi",
+      flower_type: "rose",
+      total_kg: "25",
+      storage_condition: "shaded",
+      district: "Nadia",
+      min_acceptable_price_per_kg: "",
+      fallback_net_per_kg: "0.00",
+    },
+    voiceResult: {
+      transcript: "25 kilo gulab Nadia",
+      draft: {
+        flower_type: "rose",
+        total_kg: "25.000",
+        storage_condition: "shaded",
+        district: "Nadia",
+        min_acceptable_price_per_kg: null,
+      },
+      missing_required_fields: ["min_acceptable_price_per_kg"],
+      ambiguity_flags: [],
+      confirmation_text_bn: "বাংলা_কনফার্মেশন_হিন্দিতে_আসবে_না",
+      confirmation_text_en: "Original English confirmation: 25 kg roses in Nadia.",
+      confirmation_audio: { audio_base64: "UklGRg==", mime_type: "audio/mp3" },
+    },
+    voiceRecording: false,
+    voiceSeconds: 0,
+    busy: {},
+    errors: {},
+    notices: {},
+  };
+
+  const hiVoiceHtml = renderVoice({ ...voiceStateBase, lang: "hi" });
+  assert.ok(!hiVoiceHtml.includes("বাংলা_কনফার্মেশন_হিন্দিতে_আসবে_না"), "Primary Hindi review must NOT contain Bengali confirmation text");
+  assert.ok(hiVoiceHtml.includes("कृपया फूलों की जानकारी, मात्रा और बिक्री की कीमत की जाँच करें।"), "Hindi review prompt rendered");
+  assert.ok(hiVoiceHtml.includes("गुलाब") && hiVoiceHtml.includes("25 kg") && hiVoiceHtml.includes("Nadia"), "Only extracted structured fields shown in HI");
+  assert.ok(hiVoiceHtml.includes("मूल पुष्टि विवरण (English)") && hiVoiceHtml.includes("Original English confirmation: 25 kg roses in Nadia."), "Original EN confirmation placed in optional English disclosure");
+  assert.ok(hiVoiceHtml.includes("सुनें (बंगाली ऑडियो)"), "Audio button explicitly indicates Bengali audio");
+  assert.ok(!hiVoiceHtml.includes("सुनें (हिन्दी ऑडियो)"), "Must NOT advertise native Hindi audio when backend only supplies Bengali audio");
+
+  const enVoiceHtml = renderVoice({ ...voiceStateBase, lang: "en" });
+  assert.ok(enVoiceHtml.includes("Original English confirmation: 25 kg roses in Nadia."), "EN uses confirmation_text_en");
+  assert.ok(!enVoiceHtml.includes("বাংলা_কনফার্মেশন_হিন্দিতে_আসবে_না"), "EN does not render BN confirmation");
+
+  const bnVoiceHtml = renderVoice({ ...voiceStateBase, lang: "bn" });
+  assert.ok(bnVoiceHtml.includes("বাংলা_কনফার্মেশন_হিন্দিতে_আসবে_না"), "BN uses confirmation_text_bn");
+
+  // 2. Harvest cards localize price labels across EN, BN, HI without hardcoded Min/Fallback
+  const lotSample = {
+    id: "lot-price-1",
+    flower_type: "marigold",
+    total_kg: "50.000",
+    available_kg: "50.000",
+    confirmed_sold_kg: "0.000",
+    pending_external_offer_kg: "0.000",
+    district: "Panskura",
+    storage_condition: "shaded",
+    freshness_risk: "lower_risk",
+    min_acceptable_price_per_kg: "40.00",
+    fallback_net_per_kg: "15.00",
+  };
+  const harvestsBase = {
+    hoTab: "harvests",
+    session: farmerSession,
+    harvests: [lotSample],
+    buyers: [],
+    orders: [],
+    busy: {},
+    errors: {},
+    notices: {},
+  };
+
+  const enHarvestHtml = renderHarvestsOrders({ ...harvestsBase, lang: "en" });
+  assert.ok(enHarvestHtml.includes("Lowest selling price: ₹40.00/kg"));
+  assert.ok(enHarvestHtml.includes("Alternative net price: ₹15.00/kg"));
+  assert.ok(!enHarvestHtml.includes("Min ₹40.00") && !enHarvestHtml.includes("Fallback ₹15.00"));
+
+  const bnHarvestHtml = renderHarvestsOrders({ ...harvestsBase, lang: "bn" });
+  assert.ok(bnHarvestHtml.includes("সর্বনিম্ন বিক্রির দাম: ₹40.00/kg"));
+  assert.ok(bnHarvestHtml.includes("বিকল্প বিক্রিতে খরচ বাদে দাম: ₹15.00/kg"));
+
+  const hiHarvestHtml = renderHarvestsOrders({ ...harvestsBase, lang: "hi" });
+  assert.ok(hiHarvestHtml.includes("न्यूनतम बिक्री मूल्य: ₹40.00/kg"));
+  assert.ok(hiHarvestHtml.includes("वैकल्पिक बिक्री में खर्च के बाद की कीमत: ₹15.00/kg"));
+  assert.ok(!hiHarvestHtml.includes("Min ₹") && !hiHarvestHtml.includes("Fallback ₹"));
+
+  // 3. Humidity labels match selected language (no hardcoded RH)
+  const inspectBase = {
+    session: farmerSession,
+    harvests: [lotSample],
+    inspectLotId: lotSample.id,
+    inspectImage: null,
+    inspectResult: {
+      observed_condition: "fresh",
+      freshness_risk: "lower_risk",
+      vision_gate1_is_flower: true,
+      vision_gate2_clarity: "sufficient",
+      detected_flower_type: "marigold",
+      weather_temp_c: 24.1,
+      weather_humidity_pct: 62,
+      weather_rain_mm: 0,
+    },
+    busy: {},
+    errors: {},
+  };
+
+  const enInsp = renderInspection({ ...inspectBase, lang: "en" });
+  assert.ok(enInsp.includes("Humidity: 62%") && !enInsp.includes("% RH"));
+
+  const bnInsp = renderInspection({ ...inspectBase, lang: "bn" });
+  assert.ok(bnInsp.includes("আর্দ্রতা: 62%") && !bnInsp.includes("% RH"));
+
+  const hiInsp = renderInspection({ ...inspectBase, lang: "hi" });
+  assert.ok(hiInsp.includes("आर्द्रता: 62%") && !hiInsp.includes("% RH"));
+
+  // 4. Switch EN -> BN -> HI -> EN without changing form values (and persist lang preference)
+  const env = await bootUxApp({
+    initialHash: "#harvests",
+    lang: "en",
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/api/sessions/me")) return jsonResponse(farmerSession);
+      return jsonResponse([]);
+    },
+  });
+
+  env.getContactDetails().toggleOpen(true);
+  env.getContactForm().setField("name", "Nadia Rose Trader");
+  env.getContactForm().setField("phone", "9876543210");
+  env.getContactForm().setField("max_capacity_kg", "42.500");
+
+  for (const nextLang of ["bn", "hi", "en"]) {
+    env.appEl.dispatchClick("set-lang", { "data-lang": nextLang });
+    assert.equal(document.documentElement.lang, nextLang, `document lang updated to ${nextLang}`);
+    const savedPrefs = JSON.parse(globalThis.localStorage.getItem("bloomreserve_prefs_v1") || "{}");
+    assert.equal(savedPrefs.lang, nextLang, `localStorage persisted lang=${nextLang}`);
+    assert.ok(env.appEl.innerHTML.includes('value="Nadia Rose Trader"'), `name preserved after switch to ${nextLang}`);
+    assert.ok(env.appEl.innerHTML.includes('value="9876543210"'), `phone preserved after switch to ${nextLang}`);
+    assert.ok(env.appEl.innerHTML.includes('value="42.500"'), `capacity preserved after switch to ${nextLang}`);
+  }
 });

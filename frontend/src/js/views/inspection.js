@@ -71,10 +71,10 @@ export function renderInspection(state) {
              ${
                imgState
                  ? `<div class="rounded-lg bg-surface p-3 flex items-center gap-3">
-                      <img src="${esc(imgState.previewUrl)}" alt="Harvest photo preview" class="w-20 h-20 rounded-lg object-cover border border-outline/20 shrink-0">
+                      <img src="${esc(imgState.previewUrl)}" alt="${esc(d.photoPreviewAlt)}" class="w-20 h-20 rounded-lg object-cover border border-outline/20 shrink-0">
                       <div class="min-w-0 flex-1">
                         <span class="font-label text-label-md font-semibold text-on-surface block truncate">${esc(imgState.filename)}</span>
-                        <span class="font-label text-label-sm text-on-surface-variant block tabular-nums">${esc(imgState.width)}×${esc(imgState.height)} px • ${(imgState.compressedBytes / 1024).toFixed(1)} KB (was ${(imgState.originalBytes / 1024).toFixed(1)} KB)</span>
+                        <span class="font-label text-label-sm text-on-surface-variant block tabular-nums">${esc(imgState.width)}×${esc(imgState.height)} px • ${(imgState.compressedBytes / 1024).toFixed(1)} KB</span>
                       </div>
                     </div>
                     <button type="button" data-action="run-inspection" ${state.busy.inspect || state.busy.compress ? "disabled" : ""}
@@ -162,7 +162,7 @@ function renderInspectionResult(state, res, d) {
         <span class="font-label text-label-sm text-on-surface-variant uppercase">Open-Meteo</span>
         ${
           res.weather_temp_c !== null && res.weather_temp_c !== undefined
-            ? `<span class="font-label text-body-md font-semibold tabular-nums">${esc(res.weather_temp_c)}°C • ${esc(res.weather_humidity_pct)}% RH • ${esc(res.weather_rain_mm)} mm</span>`
+            ? `<span class="font-label text-body-md font-semibold tabular-nums">${esc(res.weather_temp_c)}°C • ${esc(d.humidityLabel)}: ${esc(res.weather_humidity_pct)}% • ${esc(res.weather_rain_mm)} mm</span>`
             : `<span class="font-label text-label-sm text-on-surface">${esc(weatherStatusText)}</span>`
         }
         <span class="font-label text-label-sm text-on-surface-variant">${esc(d.weatherNote)}</span>

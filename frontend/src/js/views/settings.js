@@ -57,8 +57,8 @@ export function renderSettings(state, ctx) {
           <option value="bn" ${state.speechLang === "bn" ? "selected" : ""}>বাংলা (Bengali)</option>
           <option value="hi" ${state.speechLang === "hi" ? "selected" : ""}>हिन्दी (Hindi)</option>
           <option value="en" ${state.speechLang === "en" ? "selected" : ""}>English</option>
-          <option value="mixed" ${state.speechLang === "mixed" ? "selected" : ""}>Mixed</option>
-          <option value="auto" ${state.speechLang === "auto" ? "selected" : ""}>Auto</option>
+          <option value="mixed" ${state.speechLang === "mixed" ? "selected" : ""}>${esc(d.speechMixed)}</option>
+          <option value="auto" ${state.speechLang === "auto" ? "selected" : ""}>${esc(d.speechAuto)}</option>
         </select>
       </label>
       <label class="flex items-center justify-between min-h-[48px] rounded-lg bg-surface px-3 cursor-pointer">
@@ -124,7 +124,7 @@ export function renderSettings(state, ctx) {
         state.session
           ? `<div class="rounded-lg bg-surface p-3 flex flex-col gap-1 font-label text-label-sm text-on-surface">
                <span><strong>${esc(d.workspaceIdLabel)}:</strong> <code class="break-all">${esc(state.session.workspace_id)}</code></span>
-               <span><strong>${esc(d.roleLabel)}:</strong> ${esc(state.session.role)} (${esc(state.session.mode)})</span>
+               <span><strong>${esc(d.roleLabel)}:</strong> ${esc(state.session.role === "buyer" ? d.buyerDemo : d.farmerView)} (${esc(state.session.mode === "demo" ? d.demoBadge : state.session.mode)})</span>
                <span><strong>${esc(d.expiresLabel)}:</strong> ${esc(fmtTime(state.session.expires_at))}</span>
              </div>`
           : `<div role="alert" class="rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 font-label text-label-sm">${esc(d.sessionExpiredBanner)}</div>`

@@ -2,7 +2,7 @@
  * 04 Voice & Review View (BR01 draft-only intake -> explicit POST /api/harvests).
  * Supports real MediaRecorder capture, audio file upload, offline IndexedDB drafts, and manual entry.
  */
-import { esc, fmtKg } from "../format.js";
+import { esc, fmtInr, fmtKg } from "../format.js";
 import { getDict, tAmbiguityFlag, tFieldName, tFlower, tStorage } from "../i18n.js";
 import { icons } from "../icons.js";
 import { canRecordAudio } from "../media.js";
@@ -42,8 +42,8 @@ export function renderVoice(state) {
             <option value="bn" ${state.speechLang === "bn" ? "selected" : ""}>বাংলা (bn)</option>
             <option value="hi" ${state.speechLang === "hi" ? "selected" : ""}>हिन्दी (hi)</option>
             <option value="en" ${state.speechLang === "en" ? "selected" : ""}>English (en)</option>
-            <option value="mixed" ${state.speechLang === "mixed" ? "selected" : ""}>Mixed</option>
-            <option value="auto" ${state.speechLang === "auto" ? "selected" : ""}>Auto</option>
+            <option value="mixed" ${state.speechLang === "mixed" ? "selected" : ""}>${esc(d.speechMixed)}</option>
+            <option value="auto" ${state.speechLang === "auto" ? "selected" : ""}>${esc(d.speechAuto)}</option>
           </select>
         </label>
       </div>
@@ -105,13 +105,48 @@ export function renderVoice(state) {
                    ? `<p class="font-label text-label-sm text-risk-high font-semibold">${esc(d.ambiguityLabel)}: ${esc(vr.ambiguity_flags.map((k) => tAmbiguityFlag(state.lang, k)).join(", "))}</p>`
                    : ""
                }
-               ${
-                 vr.confirmation_text_bn && state.lang !== "en"
-                   ? `<p class="font-label text-label-sm text-on-surface">${esc(vr.confirmation_text_bn)}</p>`
-                   : vr.confirmation_text_en
-                     ? `<p class="font-label text-label-sm text-on-surface">${esc(vr.confirmation_text_en)}</p>`
-                     : ""
-               }
+               ${(() => {
+                 if (state.lang === "en") {
+                   const text = vr.confirmation_text_en || d.voiceReviewPrompt;
+                   return `<p class="font-label text-label-sm text-on-surface">${esc(text)}</p>`;
+                 }
+                 if (state.lang === "hi") {
+                   const draft = vr.draft || {};
+                   const parts = [];
+                   if (draft.flower_type) parts.push(`${d.flowerType}: ${tFlower("hi", draft.flower_type)}`);
+                   if (draft.total_kg !== null && draft.total_kg !== undefined && String(draft.total_kg).trim() !== "") {
+                     parts.push(`${d.qtyKg}: ${fmtKg(draft.total_kg)}`);
+                   }
+                   if (draft.storage_condition) parts.push(`${d.storageCond} ${tStorage("hi", draft.storage_condition)}`);
+                   if (draft.district) parts.push(`${d.district}: ${draft.district}`);
+                   if (
+                     draft.min_acceptable_price_per_kg !== null &&
+                     draft.min_acceptable_price_per_kg !== undefined &&
+                     String(draft.min_acceptable_price_per_kg).trim() !== ""
+                   ) {
+                     parts.push(`${d.minSellingPriceLabel}: ${fmtInr(draft.min_acceptable_price_per_kg)}/kg`);
+                   }
+                   const structuredSummary = parts.length > 0 ? `<p class="font-label text-label-sm text-on-surface">${esc(parts.join(" • "))}</p>` : "";
+                   const origEn = vr.confirmation_text_en
+                     ? `<details class="rounded-md bg-surface px-3 py-2 mt-1">
+                          <summary class="font-label text-label-sm font-medium text-on-surface cursor-pointer">${esc(d.originalConfirmEnTitle)}</summary>
+                          <p class="mt-1 font-label text-label-sm text-on-surface-variant" lang="en">${esc(vr.confirmation_text_en)}</p>
+                        </details>`
+                     : "";
+                   return `<p class="font-label text-label-sm text-on-surface">${esc(d.voiceReviewPrompt)}</p>${structuredSummary}${origEn}`;
+                 }
+                 // Bengali (and Santali preview fallback)
+                 if (vr.confirmation_text_bn) {
+                   return `<p class="font-label text-label-sm text-on-surface">${esc(vr.confirmation_text_bn)}</p>`;
+                 }
+                 const origEnFallback = vr.confirmation_text_en
+                   ? `<details class="rounded-md bg-surface px-3 py-2 mt-1">
+                        <summary class="font-label text-label-sm font-medium text-on-surface cursor-pointer">${esc(d.originalConfirmEnTitle)}</summary>
+                        <p class="mt-1 font-label text-label-sm text-on-surface-variant" lang="en">${esc(vr.confirmation_text_en)}</p>
+                      </details>`
+                   : "";
+                 return `<p class="font-label text-label-sm text-on-surface">${esc(d.voiceReviewPrompt)}</p>${origEnFallback}`;
+               })()}
              </div>`
           : ""
       }

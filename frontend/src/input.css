@@ -38,6 +38,7 @@
     min-height: 100vh;
     background-color: #E8DCC6;
     color: #30251E;
+    overflow-wrap: break-word;
   }
 
   html[lang="bn"] body {

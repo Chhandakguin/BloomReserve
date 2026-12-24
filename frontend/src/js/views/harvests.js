@@ -82,7 +82,7 @@ export function renderHarvestsOrders(state) {
                                 <span class="font-label text-label-sm text-on-surface block mt-0.5">${esc(lot.district || "—")} • ${esc(tStorage(state.lang, lot.storage_condition))}</span>
                                 ${
                                   lot.min_acceptable_price_per_kg !== undefined
-                                    ? `<span class="font-label text-label-sm text-on-surface-variant block tabular-nums">Min ${esc(fmtInr(lot.min_acceptable_price_per_kg))}/kg • Fallback ${esc(fmtInr(lot.fallback_net_per_kg))}/kg</span>`
+                                    ? `<span class="font-label text-label-sm text-on-surface-variant block tabular-nums">${esc(d.minSellingPriceLabel)}: ${esc(fmtInr(lot.min_acceptable_price_per_kg))}/kg • ${esc(d.fallbackNetPriceLabel)}: ${esc(fmtInr(lot.fallback_net_per_kg))}/kg</span>`
                                     : ""
                                 }
                               </div>
@@ -222,7 +222,7 @@ export function renderHarvestsOrders(state) {
                          </div>
                          <span class="font-label text-label-sm text-on-surface block">${esc(harvestId.summary)}</span>
                          <p class="font-label text-label-sm text-on-surface-variant tabular-nums">
-                           ${esc(fmtInr(order.unit_price))}/kg • Net ${esc(fmtInr(order.expected_net_inr))} • ${esc(fmtTime(order.created_at))}
+                           ${esc(fmtInr(order.unit_price))}/kg • ${esc(d.netLabel)} ${esc(fmtInr(order.expected_net_inr))} • ${esc(fmtTime(order.created_at))}
                          </p>
                          <details class="rounded-md bg-surface px-2.5 py-1.5 font-label text-label-sm text-on-surface-variant">
                            <summary class="cursor-pointer font-medium text-on-surface">${esc(d.viewDetails)}</summary>
