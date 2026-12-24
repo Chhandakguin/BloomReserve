@@ -4,7 +4,6 @@
  */
 import {
   esc,
-  flowerImage,
   fmtInr,
   fmtKg,
   fmtTime,
@@ -99,7 +98,10 @@ export function renderBuyer(state) {
                            const eligibleBuyers = getEligibleBuyersForLot(buyers, lot);
                            return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-3">
                              <div class="flex items-center gap-3">
-                               <img src="${esc(flowerImage(lot.flower_type))}" alt="${esc(tFlower(state.lang, lot.flower_type))}" width="64" height="64" class="w-16 h-16 rounded-lg object-cover border border-outline/20 shrink-0">
+                               <div class="w-16 h-16 rounded-lg bg-surface border border-outline/25 flex flex-col items-center justify-center text-center px-1 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
+                                 ${icons.camera("w-5 h-5 opacity-70")}
+                                 <span class="font-label text-[10px] leading-tight mt-0.5">${esc(d.noPhotoPreview)}</span>
+                               </div>
                                <div class="flex-1 min-w-0">
                                  <h3 class="font-headline text-title-md text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.available_kg))} ${esc(d.available)}</h3>
                                  <span class="font-label text-label-sm text-on-surface-variant block">${esc(lot.district || "—")} • ${esc(d.lotShortRef(String(lot.id || "").slice(0, 8)))}</span>

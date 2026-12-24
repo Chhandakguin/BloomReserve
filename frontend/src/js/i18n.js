@@ -176,6 +176,7 @@ const EN = {
   riskResultTitle: "Risk of flowers spoiling",
   humidityLabel: "Humidity",
   photoPreviewAlt: "Harvest photo preview",
+  noPhotoPreview: "No preview available",
   weatherNote: "Open-Meteo reports outdoor district macro-weather — not indoor storage temperature.",
   weatherUnavailableGeneric: "Local outdoor weather data is currently unavailable.",
   weatherStatuses: {
@@ -597,6 +598,7 @@ const BN = {
   riskResultTitle: "ফুল নষ্ট হওয়ার ঝুঁকি",
   humidityLabel: "আর্দ্রতা",
   photoPreviewAlt: "ফসলের ছবির পূর্বরূপ",
+  noPhotoPreview: "কোনো ছবি নেই",
   weatherNote: "Open-Meteo বাইরের এলাকার আবহাওয়া দেখায়—ঘরের ভেতরের তাপমাত্রা নয়।",
   weatherUnavailableGeneric: "এই মুহূর্তে বাইরের আবহাওয়ার তথ্য পাওয়া যাচ্ছে না।",
   weatherStatuses: {
@@ -1005,6 +1007,7 @@ const HI = {
   riskResultTitle: "फूल खराब होने का जोखिम",
   humidityLabel: "आर्द्रता",
   photoPreviewAlt: "फसल के फोटो का पूर्वावलोकन",
+  noPhotoPreview: "कोई फोटो उपलब्ध नहीं",
   weatherNote: "Open-Meteo बाहर के जिले का मौसम दिखाता है — कमरे के अंदर का तापमान नहीं।",
   weatherUnavailableGeneric: "इस समय स्थानीय बाहरी मौसम की जानकारी उपलब्ध नहीं है।",
   weatherStatuses: {

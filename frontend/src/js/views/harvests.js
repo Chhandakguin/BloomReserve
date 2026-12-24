@@ -3,7 +3,6 @@
  */
 import {
   esc,
-  flowerImage,
   fmtInr,
   fmtKg,
   fmtTime,
@@ -73,7 +72,10 @@ export function renderHarvestsOrders(state) {
                           const risk = lot.freshness_risk || "uncertain";
                           return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-3">
                             <div class="flex items-start gap-3">
-                              <img src="${esc(flowerImage(lot.flower_type))}" alt="${esc(tFlower(state.lang, lot.flower_type))}" width="80" height="80" class="w-20 h-20 rounded-lg object-cover border border-outline/20 shrink-0">
+                              <div class="w-20 h-20 rounded-lg bg-surface border border-outline/25 flex flex-col items-center justify-center text-center px-1.5 text-on-surface-variant shrink-0" role="img" aria-label="${esc(d.noPhotoPreview)}">
+                                ${icons.camera("w-5 h-5 opacity-70")}
+                                <span class="font-label text-[11px] leading-tight mt-1">${esc(d.noPhotoPreview)}</span>
+                              </div>
                               <div class="min-w-0 flex-1">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                   <h2 class="font-headline text-title-lg text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.total_kg))}</h2>

@@ -8,7 +8,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { getDict, tWeatherStatus } from "../src/js/i18n.js";
+import { renderBuyer } from "../src/js/views/buyer.js";
+import { renderHarvestsOrders } from "../src/js/views/harvests.js";
+import { renderHome } from "../src/js/views/home.js";
 import { renderInfoPage } from "../src/js/views/info.js";
+import { renderInspection } from "../src/js/views/inspection.js";
 import { renderSettings } from "../src/js/views/settings.js";
 import { renderVoice } from "../src/js/views/voice.js";
 import { renderWelcome } from "../src/js/views/welcome.js";
@@ -86,4 +90,46 @@ test("Phase C: Voice district datalist includes supported Open-Meteo districts a
       assert.notEqual(msg, generic, `${lang}/${st}: maps to specific localized diagnostic`);
     }
   }
+});
+
+test("Phase D: Harvest & buyer cards never show generic stock illustrations; they render localized No preview available placeholders while inspection preview stays functional", () => {
+  const lot = {
+    id: "lot-img-1",
+    flower_type: "marigold",
+    total_kg: "50.000",
+    available_kg: "50.000",
+    confirmed_sold_kg: "0.000",
+    pending_external_offer_kg: "0.000",
+    district: "Panskura",
+    storage_condition: "shaded",
+    freshness_risk: "lower_risk",
+    version: 1,
+  };
+  const farmerSession = { workspace_id: "ws-img", role: "farmer", mode: "demo" };
+  const buyerSession = { workspace_id: "ws-img", role: "buyer", mode: "demo" };
+
+  for (const lang of ["en", "bn", "hi"]) {
+    const placeholder = getDict(lang).noPhotoPreview;
+    const homeHtml = renderHome({ lang, session: farmerSession, harvests: [lot], selectedLotId: lot.id, busy: {}, errors: {}, notices: {} });
+    const harvestHtml = renderHarvestsOrders({ lang, hoTab: "harvests", session: farmerSession, harvests: [lot], buyers: [], orders: [], busy: {}, errors: {}, notices: {} });
+    const buyerHtml = renderBuyer({ lang, session: buyerSession, harvests: [lot], buyers: [], orders: [], busy: {}, errors: {}, notices: {} });
+
+    for (const [name, html] of [["home", homeHtml], ["harvests", harvestHtml], ["buyer", buyerHtml]]) {
+      assert.ok(!html.includes("marigold.webp") && !html.includes("flowers-alt.webp"), `${name}/${lang}: must not render stock flower illustration`);
+      assert.ok(html.includes(placeholder), `${name}/${lang}: renders localized No preview available placeholder`);
+    }
+  }
+
+  // Inspection upload preview remains functional
+  const inspHtml = renderInspection({
+    lang: "en",
+    session: farmerSession,
+    harvests: [lot],
+    inspectLotId: lot.id,
+    inspectImage: { previewUrl: "blob:farmer-upload-1", filename: "marigold.jpg", width: 800, height: 600, compressedBytes: 42000, originalBytes: 90000 },
+    inspectResult: null,
+    busy: {},
+    errors: {},
+  });
+  assert.ok(inspHtml.includes('src="blob:farmer-upload-1"'), "Inspection preview remains functional for farmer upload");
 });
