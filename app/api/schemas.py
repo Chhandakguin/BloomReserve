@@ -20,13 +20,16 @@ from app.db.models import (
     Buyer,
     BuyerType,
     FlowerType,
+    FreshnessRisk,
     HarvestLot,
+    ObservedCondition,
     Order,
     OrderStatus,
     RecoveryProposal,
     RecoveryProposalStatus,
     StorageCondition,
     TriggerReason,
+    VisionClarity,
 )
 
 _KG_QUANTUM = Decimal("0.001")
@@ -138,10 +141,20 @@ class BuyerHarvestLotResponse(BaseModel):
 
 
 class HarvestLotResponse(BuyerHarvestLotResponse):
-    """Farmer-facing harvest lot representation including private reserve and fallback pricing."""
+    """Farmer-facing harvest lot representation including private pricing and inspection fields."""
 
     min_acceptable_price_per_kg: Decimal
     fallback_net_per_kg: Decimal
+    vision_gate1_is_flower: bool | None = None
+    vision_gate2_clarity: VisionClarity | None = None
+    observed_condition: ObservedCondition | None = None
+    visual_notes_en: str | None = None
+    visual_notes_bn: str | None = None
+    weather_temp_c: float | None = None
+    weather_humidity_pct: float | None = None
+    weather_rain_mm: float | None = None
+    freshness_risk: FreshnessRisk | None = None
+    risk_assumptions_json: dict[str, Any] | list[Any] | None = None
 
     @classmethod
     def from_orm_lot(cls, lot: HarvestLot) -> HarvestLotResponse:
@@ -162,10 +175,51 @@ class HarvestLotResponse(BuyerHarvestLotResponse):
             lng=lot.lng,
             min_acceptable_price_per_kg=lot.min_acceptable_price_per_kg,
             fallback_net_per_kg=lot.fallback_net_per_kg,
+            vision_gate1_is_flower=lot.vision_gate1_is_flower,
+            vision_gate2_clarity=(
+                VisionClarity(lot.vision_gate2_clarity)
+                if lot.vision_gate2_clarity is not None
+                else None
+            ),
+            observed_condition=(
+                ObservedCondition(lot.observed_condition)
+                if lot.observed_condition is not None
+                else None
+            ),
+            visual_notes_en=lot.visual_notes_en,
+            visual_notes_bn=lot.visual_notes_bn,
+            weather_temp_c=lot.weather_temp_c,
+            weather_humidity_pct=lot.weather_humidity_pct,
+            weather_rain_mm=lot.weather_rain_mm,
+            freshness_risk=(
+                FreshnessRisk(lot.freshness_risk)
+                if lot.freshness_risk is not None
+                else None
+            ),
+            risk_assumptions_json=lot.risk_assumptions_json,
             version=lot.version,
             created_at=lot.created_at,
             updated_at=lot.updated_at,
         )
+
+
+class HarvestInspectionResponse(BaseModel):
+    """Response contract for `POST /api/harvests/{lot_id}/inspect` (BR02 Vision Guard)."""
+
+    harvest_lot: HarvestLotResponse
+    vision_gate1_is_flower: bool | None
+    vision_gate2_clarity: VisionClarity
+    observed_condition: ObservedCondition
+    detected_flower_type: FlowerType | None
+    flower_name_bn: str
+    lot_flower_mismatch: bool
+    visual_notes_en: str
+    visual_notes_bn: str
+    abstained: bool
+    abstention_reason: str | None = None
+    visual_cues: list[str] = Field(default_factory=list)
+    provider_model: str
+    provider_latency_ms: float
 
 
 class BuyerCreateRequest(BaseModel):

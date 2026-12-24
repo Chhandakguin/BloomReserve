@@ -13,6 +13,14 @@ from app.services.transactions import (
     NotFoundOperationError,
     ValidationOperationError,
 )
+from app.vision.errors import (
+    ImagePayloadTooLargeError,
+    InvalidImageUploadError,
+    VisionMalformedResponseError,
+    VisionOperationError,
+    VisionProviderUnavailableError,
+    VisionRateLimitExceededError,
+)
 
 
 def raise_http_from_domain_error(exc: DomainOperationError) -> NoReturn:
@@ -34,4 +42,38 @@ def raise_http_from_domain_error(exc: DomainOperationError) -> NoReturn:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from exc
     raise HTTPException(
         status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+    ) from exc
+
+
+def raise_http_from_vision_error(exc: VisionOperationError) -> NoReturn:
+    """Translate a `VisionOperationError` into the appropriate `HTTPException`."""
+    if isinstance(exc, ImagePayloadTooLargeError):
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, InvalidImageUploadError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, VisionRateLimitExceededError):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    if isinstance(exc, VisionMalformedResponseError):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, VisionProviderUnavailableError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=str(exc),
     ) from exc

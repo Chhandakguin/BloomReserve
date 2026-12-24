@@ -33,6 +33,7 @@ from app.db.models import (
     RecoveryProposalStatus,
     StorageCondition,
     TriggerReason,
+    Workspace,
     WorkspaceMode,
 )
 from app.optimizer import (
@@ -41,6 +42,7 @@ from app.optimizer import (
     lot_input_from_model,
     optimize_split_lot,
 )
+from app.vision.guard import VisionAssessment
 
 _ZERO_KG = Decimal("0.000")
 _ZERO_INR = Decimal("0.00")
@@ -1084,3 +1086,96 @@ def approve_recovery_proposal(
         confirmed_revenue_inr=confirmed_rev,
         pending_external_offer_net_inr=pending_ext_rev,
     )
+
+
+def preflight_harvest_lot_inspection(
+    db: Session,
+    session_ctx: SessionContext,
+    *,
+    harvest_lot_id: uuid.UUID,
+    expected_lot_version: int | None = None,
+) -> tuple[FlowerType, int]:
+    """Authorize farmer inspection and snapshot `(flower_type, version)` before external I/O.
+
+    Ends the read-only transaction (`db.rollback()`) before returning so no database lock
+    or connection is held across external Vision API requests.
+    """
+    _assert_role(session_ctx, SessionRole.FARMER)
+    lot = db.get(HarvestLot, harvest_lot_id)
+    if lot is None:
+        db.rollback()
+        raise NotFoundOperationError("Harvest lot not found")
+
+    lot_workspace_id = lot.workspace_id
+    lot_flower = FlowerType(lot.flower_type)
+    lot_version = int(lot.version)
+    # Release implicit read transaction/connection immediately before any network call.
+    db.rollback()
+
+    _assert_workspace(session_ctx, lot_workspace_id)
+    if expected_lot_version is not None and lot_version != expected_lot_version:
+        raise ConflictOperationError(
+            "Harvest lot version mismatch",
+            reasons=["lot_version_mismatch"],
+        )
+    return lot_flower, lot_version
+
+
+def persist_harvest_lot_vision_inspection(
+    db: Session,
+    session_ctx: SessionContext,
+    *,
+    harvest_lot_id: uuid.UUID,
+    baseline_lot_version: int,
+    expected_lot_version: int | None = None,
+    assessment: VisionAssessment,
+    before_commit_hook: Callable[[], None] | None = None,
+) -> HarvestLot:
+    """Revalidate workspace, role, and lot version under write lock and persist BR02 fields."""
+    _assert_role(session_ctx, SessionRole.FARMER)
+
+    with atomic_write_transaction(db):
+        workspace = db.get(Workspace, session_ctx.workspace_id)
+        if workspace is None or workspace.mode != session_ctx.mode.value:
+            raise ForbiddenOperationError("Session workspace is invalid or no longer exists")
+
+        locked_lot = db.scalars(
+            for_update_query(
+                select(HarvestLot).where(HarvestLot.id == harvest_lot_id),
+                db,
+            )
+        ).first()
+        if locked_lot is None:
+            raise NotFoundOperationError("Harvest lot not found")
+        _assert_workspace(session_ctx, locked_lot.workspace_id)
+
+        if (
+            expected_lot_version is not None
+            and locked_lot.version != expected_lot_version
+        ):
+            raise ConflictOperationError(
+                "Harvest lot version mismatch",
+                reasons=["lot_version_mismatch"],
+            )
+        if locked_lot.version != baseline_lot_version:
+            raise ConflictOperationError(
+                "Harvest lot was modified concurrently during vision inspection",
+                reasons=["lot_version_mismatch"],
+            )
+
+        eff_now = utcnow()
+        locked_lot.vision_gate1_is_flower = assessment.vision_gate1_is_flower
+        locked_lot.vision_gate2_clarity = assessment.vision_gate2_clarity.value
+        locked_lot.observed_condition = assessment.observed_condition.value
+        locked_lot.visual_notes_en = assessment.visual_notes_en
+        locked_lot.visual_notes_bn = assessment.visual_notes_bn
+        locked_lot.version += 1
+        locked_lot.updated_at = eff_now
+
+        _assert_lot_invariant(locked_lot)
+        db.flush()
+
+        if before_commit_hook is not None:
+            before_commit_hook()
+
+        return locked_lot

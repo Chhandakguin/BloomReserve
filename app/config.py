@@ -72,8 +72,17 @@ class Settings(BaseSettings):
     # Phase 1.4 recovery proposal validity window
     recovery_proposal_ttl_seconds: int = Field(default=900, ge=1, le=86400)
 
-    # Phase 2+ external AI / voice API keys
+    # Phase 2+ external AI / voice API keys & bounded guardrails
     groq_api_key: SecretStr = SecretStr("")
+    groq_vision_model: str = "qwen/qwen3.8-27b"
+    groq_vision_timeout_seconds: float = Field(default=15.0, gt=0.0, le=60.0)
+    vision_max_image_bytes: int = Field(
+        default=5 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024
+    )
+    vision_min_dimension_px: int = Field(default=64, ge=16, le=4096)
+    vision_max_dimension_px: int = Field(default=8192, ge=64, le=16384)
+    vision_max_pixels: int = Field(default=25_000_000, ge=4096, le=100_000_000)
+    vision_rate_limit_per_minute: int = Field(default=10, ge=1, le=600)
     gnani_api_key: SecretStr = SecretStr("")
     gnani_api_url: str = ""
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
