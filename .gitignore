@@ -6,8 +6,10 @@
 *.key
 *.secret
 
-# Private local project documentation (never commit or push)
+# Private local project documentation & agent instructions (never commit or push)
 /private_docs/
+/AGENTS.md
+/.agents/
 
 # Python bytecode & caches
 __pycache__/
