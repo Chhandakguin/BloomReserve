@@ -10,6 +10,7 @@
 /private_docs/
 /AGENTS.md
 /.agents/
+/submission_artifacts/
 
 # Python bytecode & caches
 __pycache__/
