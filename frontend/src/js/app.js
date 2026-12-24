@@ -27,6 +27,12 @@ import {
   savePrefs,
 } from "./store.js";
 import {
+  computeOrderLimits,
+  formatStructuredOrderConflict,
+  isBuyerEligibleForLot,
+  validateOrderQuantity,
+} from "./orders.js";
+import {
   deriveRecoveryUiPolicy,
   isProposalBoundToContext,
   isProposalClientExpired,
@@ -732,14 +738,17 @@ function bindDynamicInputs() {
 
   document.querySelectorAll(".place-order-form").forEach((form) => {
     const lotId = form.getAttribute("data-lot-id");
-    const syncOrderDraft = (ev) => {
+    const syncOrderDraft = (ev, { rerender = false } = {}) => {
       const target = ev.target;
       if (!lotId || !target || !target.name) return;
       if (!state.orderFormDrafts[lotId]) state.orderFormDrafts[lotId] = {};
       state.orderFormDrafts[lotId][target.name] = target.value;
+      if (rerender || target.name === "buyer_id") {
+        render();
+      }
     };
-    form.addEventListener("input", syncOrderDraft);
-    form.addEventListener("change", syncOrderDraft);
+    form.addEventListener("input", (ev) => syncOrderDraft(ev, { rerender: false }));
+    form.addEventListener("change", (ev) => syncOrderDraft(ev, { rerender: true }));
     form.addEventListener("submit", handlePlaceOrder);
   });
 }
@@ -1266,6 +1275,8 @@ async function handleBuyerUpdate(ev) {
 
 async function handlePlaceOrder(ev) {
   ev.preventDefault();
+  if (state.busy.order) return;
+  const d = getDict(state.lang);
   const form = ev.currentTarget;
   const lotId = form.getAttribute("data-lot-id");
   const lotVersion = Number(form.getAttribute("data-lot-version"));
@@ -1273,6 +1284,7 @@ async function handlePlaceOrder(ev) {
   const selectEl = form.querySelector("select[name='buyer_id']");
   const buyerId = (selectEl && selectEl.value) || draft.buyer_id || "";
   const selectedOpt = selectEl && selectEl.options && selectEl.options[selectEl.selectedIndex];
+  const matchedLot = (state.harvests || []).find((l) => String(l.id) === String(lotId));
   const matchedBuyer = (state.buyers || []).find((b) => String(b.id) === String(buyerId));
   const buyerVersion = matchedBuyer
     ? Number(matchedBuyer.version)
@@ -1281,6 +1293,25 @@ async function handlePlaceOrder(ev) {
       : null;
   const qtyInput = form.querySelector("input[name='quantity_kg']");
   const qty = String((qtyInput ? qtyInput.value : draft.quantity_kg) || "").trim();
+
+  // Preserve unsent input in state so conflict refresh never discards the user's terms.
+  state.orderFormDrafts[lotId] = { buyer_id: buyerId, quantity_kg: qty };
+
+  // P3-06: Client-side eligibility & capacity guard (backend remains final authority).
+  if (matchedLot && matchedBuyer) {
+    if (!isBuyerEligibleForLot(matchedBuyer, matchedLot)) {
+      state.errors.buyer = d.noEligibleBuyers;
+      render();
+      return;
+    }
+    const limits = computeOrderLimits(matchedLot, matchedBuyer);
+    const validation = validateOrderQuantity(qty, limits.maxMilli, d);
+    if (!validation.valid) {
+      state.errors.buyer = validation.error;
+      render();
+      return;
+    }
+  }
 
   state.busy.order = true;
   state.errors.buyer = null;
@@ -1299,9 +1330,11 @@ async function handlePlaceOrder(ev) {
     state.lastCancelledByBuyer = false;
     await loadWorkspaceData();
   } catch (err) {
-    // Reconcile server state rather than silently retrying ambiguous mutations.
+    // P3-06: Parse structured 409 conflict reasons, refresh authoritative data,
+    // preserve unsent input, and NEVER automatically retry the order POST.
+    const conflictMsg = formatStructuredOrderConflict(err, d);
     await loadWorkspaceData();
-    state.errors.buyer = err.message || "Order could not be confirmed. State refreshed from server.";
+    state.errors.buyer = conflictMsg;
   } finally {
     state.busy.order = false;
     render();
@@ -1309,6 +1342,7 @@ async function handlePlaceOrder(ev) {
 }
 
 async function handleCancelOrder(orderId) {
+  if (state.busy.order || !orderId) return;
   const d = getDict(state.lang);
   state.busy.order = true;
   state.errors.buyer = null;

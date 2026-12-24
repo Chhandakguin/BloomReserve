@@ -14,6 +14,12 @@ import {
 } from "../format.js";
 import { getDict, tFlower, tOrderStatus, tRisk } from "../i18n.js";
 import { icons } from "../icons.js";
+import {
+  computeOrderLimits,
+  formatOrderHarvestIdentity,
+  getEligibleBuyersForLot,
+  validateOrderQuantity,
+} from "../orders.js";
 
 export function renderBuyer(state) {
   const d = getDict(state.lang);
@@ -24,6 +30,7 @@ export function renderBuyer(state) {
   const defaultDeadline = toLocalDatetimeInputValue(new Date(Date.now() + 6 * 3600 * 1000));
   const defaultExpiry = toLocalDatetimeInputValue(new Date(Date.now() + 4 * 3600 * 1000));
   const buyersById = Object.fromEntries(buyers.map((b) => [b.id, b]));
+  const lotsById = Object.fromEntries(lots.map((l) => [l.id, l]));
   const orderDrafts = state.orderFormDrafts || {};
   const createDraft = state.buyerCreateDraft || {};
   const editDrafts = state.buyerEditDrafts || {};
@@ -89,50 +96,55 @@ export function renderBuyer(state) {
                      ? `<div class="rounded-xl bg-surface-container p-4 font-body text-body-md text-on-surface">${esc(d.noLotsForBuyer)}</div>`
                      : lots
                          .map((lot) => {
-                           const eligibleBuyers = buyers.filter(
-                             (b) => b.is_active && b.flower_type === lot.flower_type
-                           );
+                           const eligibleBuyers = getEligibleBuyersForLot(buyers, lot);
                            return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-3">
                              <div class="flex items-center gap-3">
                                <img src="${esc(flowerImage(lot.flower_type))}" alt="${esc(tFlower(state.lang, lot.flower_type))}" width="64" height="64" class="w-16 h-16 rounded-lg object-cover border border-outline/20 shrink-0">
                                <div class="flex-1 min-w-0">
                                  <h3 class="font-headline text-title-md text-on-surface">${esc(tFlower(state.lang, lot.flower_type))} — ${esc(fmtKg(lot.available_kg))} ${esc(d.available)}</h3>
-                                 <span class="font-label text-label-sm text-on-surface-variant block">${esc(lot.district || "—")} • v${esc(lot.version)}</span>
+                                 <span class="font-label text-label-sm text-on-surface-variant block">${esc(lot.district || "—")} • Lot #${esc(String(lot.id || "").slice(0, 8))} • v${esc(lot.version)}</span>
                                </div>
                              </div>
                              ${
                                eligibleBuyers.length === 0
-                                 ? `<span class="font-label text-label-sm text-on-surface-variant">${esc(d.newDemandTitle)} (${esc(tFlower(state.lang, lot.flower_type))})</span>`
+                                 ? `<span class="font-label text-label-sm text-on-surface-variant">${esc(d.noEligibleBuyers)}</span>`
                                  : (() => {
                                      const od = orderDrafts[lot.id] || {};
-                                     const selectedBuyerId =
-                                       od.buyer_id && eligibleBuyers.some((b) => String(b.id) === String(od.buyer_id))
-                                         ? od.buyer_id
-                                         : eligibleBuyers[0].id;
-                                     const qtyVal =
-                                       od.quantity_kg !== undefined
-                                         ? od.quantity_kg
-                                         : Math.min(40, Number(lot.available_kg) || 0);
-                                     return `<form class="place-order-form grid grid-cols-1 sm:grid-cols-3 gap-2 items-end" data-lot-id="${esc(lot.id)}" data-lot-version="${esc(lot.version)}">
-                                      <label class="flex flex-col gap-1">
-                                        <span class="font-label text-label-sm text-on-surface">${esc(d.buyerLabel)}</span>
-                                        <select name="buyer_id" required class="w-full">
-                                          ${eligibleBuyers
-                                            .map(
-                                              (b) =>
-                                                `<option value="${esc(b.id)}" data-buyer-version="${esc(b.version)}" ${String(b.id) === String(selectedBuyerId) ? "selected" : ""}>${esc(b.name)} (${esc(fmtInr(b.price_per_kg))}/kg, ${esc(fmtKg(b.remaining_capacity_kg))})</option>`
-                                            )
-                                            .join("")}
-                                        </select>
-                                      </label>
-                                      <label class="flex flex-col gap-1">
-                                        <span class="font-label text-label-sm text-on-surface">${esc(d.orderQty)}</span>
-                                        <input name="quantity_kg" type="number" step="0.001" min="0.001" max="${esc(lot.available_kg)}" required value="${esc(qtyVal)}" class="w-full tabular-nums">
-                                      </label>
-                                      <button type="submit" ${state.busy.order ? "disabled" : ""}
-                                        class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md disabled:opacity-60">
-                                        ${esc(d.placeOrder)}
-                                      </button>
+                                     const selectedBuyer =
+                                       (od.buyer_id &&
+                                         eligibleBuyers.find((b) => String(b.id) === String(od.buyer_id))) ||
+                                       eligibleBuyers[0];
+                                     const limits = computeOrderLimits(lot, selectedBuyer);
+                                     const qtyVal = od.quantity_kg !== undefined ? od.quantity_kg : limits.defaultStr;
+                                     const validation = validateOrderQuantity(qtyVal, limits.maxMilli, d);
+                                     return `<form class="place-order-form flex flex-col gap-2" data-lot-id="${esc(lot.id)}" data-lot-version="${esc(lot.version)}" novalidate>
+                                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                                        <label class="flex flex-col gap-1">
+                                          <span class="font-label text-label-sm text-on-surface">${esc(d.buyerLabel)}</span>
+                                          <select name="buyer_id" required class="w-full">
+                                            ${eligibleBuyers
+                                              .map(
+                                                (b) =>
+                                                  `<option value="${esc(b.id)}" data-buyer-version="${esc(b.version)}" ${String(b.id) === String(selectedBuyer.id) ? "selected" : ""}>${esc(b.name)} (${esc(fmtInr(b.price_per_kg))}/kg, ${esc(fmtKg(b.remaining_capacity_kg))})</option>`
+                                              )
+                                              .join("")}
+                                          </select>
+                                        </label>
+                                        <label class="flex flex-col gap-1">
+                                          <span class="font-label text-label-sm text-on-surface">${esc(d.orderQty)}</span>
+                                          <input name="quantity_kg" type="number" step="0.001" min="0.001" max="${esc(limits.maxStr)}" required value="${esc(qtyVal)}" class="w-full tabular-nums">
+                                        </label>
+                                        <button type="submit" ${state.busy.order || !validation.valid ? "disabled" : ""}
+                                          class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md disabled:opacity-60">
+                                          ${esc(d.placeOrder)}
+                                        </button>
+                                      </div>
+                                      <span class="font-label text-label-sm text-on-surface-variant tabular-nums">${esc(d.orderAllowedMax(limits.maxStr))}</span>
+                                      ${
+                                        !validation.valid
+                                          ? `<div role="alert" class="rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high p-2 font-label text-label-sm">${esc(validation.error)}</div>`
+                                          : ""
+                                      }
                                     </form>`;
                                    })()
                              }
@@ -150,26 +162,29 @@ export function renderBuyer(state) {
                      : orders
                          .map((order) => {
                            const buyer = buyersById[order.buyer_id];
+                           const harvestId = formatOrderHarvestIdentity(order, lotsById, state.lang);
                            const confirming = state.confirmCancelOrderId === order.id;
-                           return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-2.5">
+                           return `<article class="rounded-xl bg-surface-container p-4 flex flex-col gap-2.5" data-order-id="${esc(order.id)}" data-harvest-lot-id="${esc(order.harvest_lot_id)}">
                              <div class="flex flex-wrap items-center justify-between gap-2">
                                <span class="font-label text-label-md font-semibold text-on-surface tabular-nums">${esc(fmtKg(order.quantity_kg))} • ${esc(buyer ? buyer.name : order.buyer_id.slice(0, 8))}</span>
                                <span class="px-2.5 py-0.5 rounded-full font-label text-label-sm ${orderBadgeClass(order.status)}">${esc(tOrderStatus(state.lang, order.status))}</span>
                              </div>
-                             <span class="font-label text-label-sm text-on-surface tabular-nums">${esc(fmtInr(order.unit_price))}/kg • ${esc(fmtTime(order.created_at))}</span>
+                             <span class="font-label text-label-sm text-on-surface block">${esc(harvestId.summary)}</span>
+                             <span class="font-label text-label-sm text-on-surface-variant tabular-nums">${esc(fmtInr(order.unit_price))}/kg • ${esc(fmtTime(order.created_at))}</span>
                              ${
                                order.status === "platform_verified_confirmed"
                                  ? confirming
                                    ? `<div class="rounded-lg bg-surface border border-risk-high p-3 flex flex-col gap-2">
+                                        <span class="font-label text-label-sm font-semibold text-on-surface">${esc(d.cancelConfirmTitle(harvestId.confirmTarget))}</span>
                                         <span class="font-label text-label-sm text-on-surface">${esc(d.cancelNote)}</span>
                                         <div class="flex flex-wrap gap-2">
                                           <button type="button" data-action="cancel-order" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
-                                            class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm">${esc(d.confirmCancel)}</button>
-                                          <button type="button" data-action="cancel-order-abort" class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.keepOrder)}</button>
+                                            class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm disabled:opacity-60">${esc(d.confirmCancel)}</button>
+                                          <button type="button" data-action="cancel-order-abort" ${state.busy.order ? "disabled" : ""} class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm disabled:opacity-60">${esc(d.keepOrder)}</button>
                                         </div>
                                       </div>`
-                                   : `<button type="button" data-action="cancel-order-prompt" data-order-id="${esc(order.id)}"
-                                        class="min-h-[48px] px-4 rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm self-start">${esc(d.cancelOrder)}</button>`
+                                   : `<button type="button" data-action="cancel-order-prompt" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}
+                                        class="min-h-[48px] px-4 rounded-md bg-risk-high-container text-on-risk-high-container border border-risk-high font-label text-label-sm self-start disabled:opacity-60">${esc(d.cancelOrder)}</button>`
                                  : ""
                              }
                            </article>`;

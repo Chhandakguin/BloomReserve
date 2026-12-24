@@ -27,6 +27,13 @@ export function setSessionExpiredHandler(fn) {
 function formatErrorDetail(payload, fallback) {
   if (!payload) return fallback;
   if (typeof payload.detail === "string" && payload.detail.trim()) return payload.detail;
+  if (payload.detail && typeof payload.detail === "object" && !Array.isArray(payload.detail)) {
+    const msg = typeof payload.detail.message === "string" ? payload.detail.message.trim() : "";
+    const reasons = Array.isArray(payload.detail.reasons) ? payload.detail.reasons.filter(Boolean) : [];
+    if (msg && reasons.length > 0) return `${msg} (${reasons.join(", ")})`;
+    if (msg) return msg;
+    if (reasons.length > 0) return reasons.join(", ");
+  }
   if (Array.isArray(payload.detail) && payload.detail.length > 0) {
     return payload.detail
       .map((item) => {
@@ -102,11 +109,12 @@ async function request(path, options = {}) {
   }
 
   if (!response.ok) {
-    const detail = formatErrorDetail(data, `Request failed (HTTP ${response.status})`);
+    const message = formatErrorDetail(data, `Request failed (HTTP ${response.status})`);
+    const rawDetail = data && data.detail !== undefined ? data.detail : message;
     if (response.status === 401 && !suppressAuthHandler && sessionExpiredHandler) {
-      sessionExpiredHandler(detail);
+      sessionExpiredHandler(message);
     }
-    throw new ApiError(detail, { status: response.status, detail });
+    throw new ApiError(message, { status: response.status, detail: rawDetail });
   }
 
   return data;

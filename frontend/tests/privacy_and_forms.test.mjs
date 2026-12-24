@@ -187,7 +187,7 @@ async function bootInteractiveApp({ fetchImpl, idbBacking = new Map(), initialHa
     }
 
     // Parse place-order-form instances from rendered HTML
-    const orderRe = /<form class="place-order-form[^"]*" data-lot-id="([^"]+)" data-lot-version="([^"]+)">([\s\S]*?)<\/form>/g;
+    const orderRe = /<form class="place-order-form[^"]*" data-lot-id="([^"]+)" data-lot-version="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g;
     let om;
     while ((om = orderRe.exec(html)) !== null) {
       const [, lotId, lotVersion, inner] = om;
@@ -476,6 +476,7 @@ test("P3-05: Unsent order quantity (7 kg) and 2nd buyer selection survive langua
     district: "Panskura",
     version: 2,
   };
+  const futureIso = new Date(Date.now() + 4 * 3600 * 1000).toISOString();
   const buyer1 = {
     id: "buyer-1",
     name: "First Hub",
@@ -484,6 +485,8 @@ test("P3-05: Unsent order quantity (7 kg) and 2nd buyer selection survive langua
     price_per_kg: "45.00",
     max_capacity_kg: "80.000",
     remaining_capacity_kg: "60.000",
+    deadline_at: futureIso,
+    expires_at: futureIso,
     is_active: true,
     version: 1,
   };
@@ -495,6 +498,8 @@ test("P3-05: Unsent order quantity (7 kg) and 2nd buyer selection survive langua
     price_per_kg: "52.00",
     max_capacity_kg: "50.000",
     remaining_capacity_kg: "30.000",
+    deadline_at: futureIso,
+    expires_at: futureIso,
     is_active: true,
     version: 3,
   };
