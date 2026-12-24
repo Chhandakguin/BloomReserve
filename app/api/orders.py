@@ -88,10 +88,20 @@ def cancel_order(
     except DomainOperationError as exc:
         raise_http_from_domain_error(exc)
 
+    # Role isolation (BR11): buyers cancelling a platform order trigger autonomous recovery
+    # for the farmer, but never receive the farmer's private recovery proposal, competitor
+    # bids, external farmer contacts, or reserve/fallback pricing.
+    visible_proposal = (
+        RecoveryProposalResponse.from_orm_proposal(
+            proposal, trace=opt.to_trace_dict() if opt is not None else None
+        )
+        if session_ctx.role == SessionRole.FARMER
+        else None
+    )
+
     return OrderCancelResponse(
         order=OrderResponse.from_orm_order(order),
         harvest_lot=HarvestLotResponse.from_orm_lot(lot),
-        recovery_proposal=RecoveryProposalResponse.from_orm_proposal(
-            proposal, trace=opt.to_trace_dict()
-        ),
+        recovery_proposal_id=proposal.id,
+        recovery_proposal=visible_proposal,
     )

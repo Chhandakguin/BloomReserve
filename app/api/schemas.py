@@ -332,7 +332,8 @@ class RecoveryProposalResponse(BaseModel):
 class OrderCancelResponse(BaseModel):
     order: OrderResponse
     harvest_lot: HarvestLotResponse
-    recovery_proposal: RecoveryProposalResponse
+    recovery_proposal_id: uuid.UUID
+    recovery_proposal: RecoveryProposalResponse | None = None
 
 
 class ProposeRecoveryRequest(BaseModel):

@@ -285,7 +285,15 @@ def test_end_to_end_order_cancel_recovery_approval_and_external_offer_semantics(
     )
     assert dup_cancel.status_code == 409
 
-    proposal = c_data["recovery_proposal"]
+    # Role isolation (BR11): Buyer cancelling a platform order MUST NOT receive farmer's
+    # private recovery proposal, competitor bids, or external farmer contact details!
+    assert c_data["recovery_proposal"] is None
+    proposal_id = c_data["recovery_proposal_id"]
+
+    # Farmer fetches the auto-generated recovery proposal
+    proposal = client.get(
+        f"/api/recovery/{proposal_id}", headers=farmer_hdr
+    ).json()
     assert proposal["status"] == "awaiting_farmer_approval"
     assert proposal["trigger_reason"] == "order_cancelled"
     # Before approval, confirmed revenue is strictly 0.00!
@@ -329,6 +337,7 @@ def test_end_to_end_order_cancel_recovery_approval_and_external_offer_semantics(
     assert fetched_prop["status"] == "approved_executed"
 
     # Farmer can withdraw the pending external offer -> restores pending_external_offer_kg to available_kg
+    # and receives the full recovery_proposal directly (farmer role)
     ext_order_id = next(
         o["id"] for o in app_data["orders"] if o["buyer_id"] == b_alt_external["id"]
     )
@@ -336,6 +345,7 @@ def test_end_to_end_order_cancel_recovery_approval_and_external_offer_semantics(
         f"/api/orders/{ext_order_id}/cancel", headers=farmer_hdr
     )
     assert withdraw_resp.status_code == 200
+    assert withdraw_resp.json()["recovery_proposal"] is not None
     after_withdraw_lot = withdraw_resp.json()["harvest_lot"]
     _assert_lot_conserved(after_withdraw_lot)
     assert Decimal(after_withdraw_lot["pending_external_offer_kg"]) == Decimal("0.000")
@@ -1200,5 +1210,204 @@ def test_concurrent_http_requests_with_auth_and_independent_connections(
                 _assert_lot_conserved(final_lot)
                 assert Decimal(final_lot["confirmed_sold_kg"]) == Decimal("50.000")
                 assert buyer["id"] is not None
+        finally:
+            engine.dispose()
+
+
+def test_exceeding_15_eligible_buyers_returns_422_on_propose_and_does_not_abort_cancel(
+    client: TestClient,
+) -> None:
+    """More than 15 eligible active buyers returns 422 on /propose and never blocks order cancellation."""
+    _ws, farmer_hdr, buyer_hdr = _setup_demo_tokens(client)
+
+    lot = client.post(
+        "/api/harvests",
+        json={
+            "client_request_id": str(uuid.uuid4()),
+            "flower_type": "marigold",
+            "total_kg": "100.000",
+            "min_acceptable_price_per_kg": "35.00",
+            "fallback_net_per_kg": "10.00",
+        },
+        headers=farmer_hdr,
+    ).json()
+
+    buyer_ids: list[str] = []
+    for i in range(17):
+        b = client.post(
+            "/api/buyers",
+            json={
+                "name": f"CapBuyer-{i}",
+                "buyer_type": "standing_platform",
+                "flower_type": "marigold",
+                "price_per_kg": "65.00",
+                "variable_cost_per_kg": "2.00",
+                "fixed_trip_cost": "50.00",
+                "max_capacity_kg": "30.000",
+                "deadline_at": _future_iso(6),
+                "expires_at": _future_iso(3),
+                "auto_match_authorized": True,
+            },
+            headers=buyer_hdr,
+        ).json()
+        buyer_ids.append(b["id"])
+
+    # Direct /propose returns clean 422 (never 500)
+    prop_resp = client.post(f"/api/recovery/{lot['id']}/propose", headers=farmer_hdr)
+    assert prop_resp.status_code == 422
+
+    # Order placement + cancellation still succeeds atomically even with 16 remaining eligible buyers
+    ord_resp = client.post(
+        "/api/orders",
+        json={
+            "harvest_lot_id": lot["id"],
+            "buyer_id": buyer_ids[0],
+            "quantity_kg": "20.000",
+        },
+        headers=buyer_hdr,
+    )
+    assert ord_resp.status_code == 201
+
+    cancel_resp = client.post(
+        f"/api/orders/{ord_resp.json()['id']}/cancel", headers=buyer_hdr
+    )
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["order"]["status"] == "cancelled"
+    assert Decimal(cancel_resp.json()["harvest_lot"]["available_kg"]) == Decimal("100.000")
+    assert cancel_resp.json()["recovery_proposal"] is None
+
+    # Farmer sees the honest `no_feasible_recovery` proposal noting the solver cap
+    prop = client.get(
+        f"/api/recovery/{cancel_resp.json()['recovery_proposal_id']}",
+        headers=farmer_hdr,
+    ).json()
+    assert prop["status"] == "no_feasible_recovery"
+    assert "exceeded exact solver limit" in (prop["explanation_en"] or "")
+
+
+def test_concurrent_idempotent_harvest_and_approve_vs_reject_races() -> None:
+    """Adversarial concurrency:
+    1) 6 concurrent identical `client_request_id` harvest creates -> 1 created, 5 replays, 1 unique lot.
+    2) Simultaneous farmer approve vs reject on same proposal -> exactly 1 wins, loser conflicts cleanly.
+    """
+    from app.services.transactions import reject_recovery_proposal
+
+    cache_dir = Path(".pytest_cache")
+    cache_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as temp_dir:
+        db_path = Path(temp_dir) / "adv_races_phase1_4.db"
+        engine = create_db_engine(f"sqlite:///{db_path.as_posix()}")
+        init_db(engine)
+        sf = create_session_factory(engine)
+        try:
+            now = utcnow()
+            with sf() as db:
+                ws = Workspace(mode=WorkspaceMode.DEMO_ISOLATED.value)
+                db.add(ws)
+                db.commit()
+                ws_id = ws.id
+
+            f_ctx = SessionContext(
+                workspace_id=ws_id,
+                role=SessionRole.FARMER,
+                mode=WorkspaceMode.DEMO_ISOLATED,
+                issued_at=now,
+                expires_at=now + timedelta(hours=2),
+                token_id="adv-f",
+            )
+            b_ctx = SessionContext(
+                workspace_id=ws_id,
+                role=SessionRole.BUYER,
+                mode=WorkspaceMode.DEMO_ISOLATED,
+                issued_at=now,
+                expires_at=now + timedelta(hours=2),
+                token_id="adv-b",
+            )
+
+            req_id = uuid.uuid4()
+            bar1 = threading.Barrier(6)
+
+            def _harvest_worker(_i: int) -> tuple[uuid.UUID, bool]:
+                with sf() as db:
+                    bar1.wait()
+                    lot, created = create_harvest_lot_idempotent(
+                        db,
+                        f_ctx,
+                        client_request_id=req_id,
+                        flower_type=FlowerType.MARIGOLD,
+                        total_kg=Decimal("80.000"),
+                        min_acceptable_price_per_kg=Decimal("40.00"),
+                        fallback_net_per_kg=Decimal("10.00"),
+                    )
+                    return lot.id, created
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                h_results = list(pool.map(_harvest_worker, range(6)))
+
+            unique_ids = {r[0] for r in h_results}
+            assert len(unique_ids) == 1
+            assert sum(1 for r in h_results if r[1]) == 1
+            lot_id = next(iter(unique_ids))
+
+            with sf() as db:
+                create_buyer_record(
+                    db,
+                    b_ctx,
+                    name="ApproveRejectBuyer",
+                    buyer_type=BuyerType.STANDING_PLATFORM,
+                    flower_type=FlowerType.MARIGOLD,
+                    price_per_kg=Decimal("65.00"),
+                    variable_cost_per_kg=Decimal("2.00"),
+                    fixed_trip_cost=Decimal("50.00"),
+                    max_capacity_kg=Decimal("80.000"),
+                    remaining_capacity_kg=Decimal("80.000"),
+                    deadline_at=_future_dt(6),
+                    expires_at=_future_dt(3),
+                    auto_match_authorized=True,
+                )
+                prop, _ = propose_recovery_for_lot(db, f_ctx, harvest_lot_id=lot_id)
+                prop_id = prop.id
+
+            bar2 = threading.Barrier(2)
+
+            def _w_approve() -> str:
+                with sf() as db:
+                    bar2.wait()
+                    try:
+                        approve_recovery_proposal(db, f_ctx, proposal_id=prop_id)
+                        return "approve_ok"
+                    except ConflictOperationError:
+                        return "approve_conflict"
+
+            def _w_reject() -> str:
+                with sf() as db:
+                    bar2.wait()
+                    try:
+                        reject_recovery_proposal(db, f_ctx, proposal_id=prop_id)
+                        return "reject_ok"
+                    except ConflictOperationError:
+                        return "reject_conflict"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f1 = pool.submit(_w_approve)
+                f2 = pool.submit(_w_reject)
+                outcomes = {f1.result(), f2.result()}
+
+            assert outcomes in [
+                {"approve_ok", "reject_conflict"},
+                {"reject_ok", "approve_conflict"},
+            ], f"Unexpected approve/reject outcomes: {outcomes}"
+
+            with sf() as db:
+                p_chk = db.get(RecoveryProposal, prop_id)
+                l_chk = db.get(HarvestLot, lot_id)
+                assert p_chk is not None and l_chk is not None
+                assert l_chk.available_kg + l_chk.confirmed_sold_kg == Decimal("80.000")
+                if "approve_ok" in outcomes:
+                    assert p_chk.status == RecoveryProposalStatus.APPROVED_EXECUTED.value
+                    assert l_chk.confirmed_sold_kg == Decimal("80.000")
+                else:
+                    assert p_chk.status == RecoveryProposalStatus.REJECTED_BY_FARMER.value
+                    assert l_chk.confirmed_sold_kg == Decimal("0.000")
         finally:
             engine.dispose()

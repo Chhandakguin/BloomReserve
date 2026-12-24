@@ -16,6 +16,7 @@ from typing import Any
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.tokens import SessionContext, SessionRole
@@ -186,18 +187,44 @@ def _create_proposal_record(
     now: datetime,
     proposal_ttl_seconds: int,
     include_external_contacts: bool = True,
-) -> tuple[RecoveryProposal, OptimizationResult]:
+    fallback_on_solver_limit: bool = False,
+) -> tuple[RecoveryProposal, OptimizationResult | None]:
     active_candidates = [
         buyer_candidate_from_model(b)
         for b in buyers
         if b.id not in excluded_buyer_ids
     ]
-    opt = optimize_split_lot(
-        lot_input_from_model(lot),
-        active_candidates,
-        now=now,
-        include_external_contacts=include_external_contacts,
-    )
+    try:
+        opt = optimize_split_lot(
+            lot_input_from_model(lot),
+            active_candidates,
+            now=now,
+            include_external_contacts=include_external_contacts,
+        )
+    except ValueError as exc:
+        if not fallback_on_solver_limit:
+            raise ValidationOperationError(str(exc)) from exc
+        fb_net = _round_inr(lot.available_kg * lot.fallback_net_per_kg)
+        proposal = RecoveryProposal(
+            workspace_id=lot.workspace_id,
+            harvest_lot_id=lot.id,
+            trigger_reason=trigger_reason.value,
+            unallocated_kg=lot.available_kg,
+            status=RecoveryProposalStatus.NO_FEASIBLE_RECOVERY.value,
+            allocations_json=[],
+            total_net_inr=fb_net,
+            fallback_remaining_kg=lot.available_kg,
+            fallback_net_inr=fb_net,
+            explanation_en=(
+                f"Automatic recovery skipped because candidate pool exceeded exact solver limit: {exc}"
+            ),
+            expires_at=now + timedelta(seconds=proposal_ttl_seconds),
+            created_at=now,
+        )
+        db.add(proposal)
+        db.flush()
+        return proposal, None
+
     buyers_by_id = {b.id: b for b in buyers}
     exp_at = _compute_proposal_expiry(
         now=now,
@@ -249,53 +276,65 @@ def create_harvest_lot_idempotent(
     now = utcnow()
     eff_harvested_at = _normalize_utc(harvested_at) if harvested_at is not None else now
 
-    with atomic_write_transaction(db):
-        stmt = for_update_query(
-            select(HarvestLot).where(HarvestLot.client_request_id == client_request_id),
-            db,
-        )
-        existing = db.scalars(stmt).first()
-        if existing is not None:
-            if existing.workspace_id != session_ctx.workspace_id:
-                raise ConflictOperationError(
-                    "client_request_id conflicts with an existing request"
-                )
-            if (
-                existing.flower_type != flower_type.value
-                or existing.total_kg != total_kg
-                or existing.storage_condition != storage_condition.value
-                or existing.min_acceptable_price_per_kg != min_acceptable_price_per_kg
-                or existing.fallback_net_per_kg != fallback_net_per_kg
-            ):
-                raise ConflictOperationError(
-                    "client_request_id already exists with different harvest parameters"
-                )
-            return existing, False
+    def _validate_existing_lot(existing: HarvestLot) -> tuple[HarvestLot, bool]:
+        if existing.workspace_id != session_ctx.workspace_id:
+            raise ConflictOperationError(
+                "client_request_id conflicts with an existing request"
+            )
+        if (
+            existing.flower_type != flower_type.value
+            or existing.total_kg != total_kg
+            or existing.storage_condition != storage_condition.value
+            or existing.min_acceptable_price_per_kg != min_acceptable_price_per_kg
+            or existing.fallback_net_per_kg != fallback_net_per_kg
+        ):
+            raise ConflictOperationError(
+                "client_request_id already exists with different harvest parameters"
+            )
+        return existing, False
 
-        lot = HarvestLot(
-            workspace_id=session_ctx.workspace_id,
-            client_request_id=client_request_id,
-            flower_type=flower_type.value,
-            total_kg=total_kg,
-            available_kg=total_kg,
-            reserved_kg=_ZERO_KG,
-            confirmed_sold_kg=_ZERO_KG,
-            pending_external_offer_kg=_ZERO_KG,
-            harvested_at=eff_harvested_at,
-            storage_condition=storage_condition.value,
-            district=district,
-            lat=lat,
-            lng=lng,
-            min_acceptable_price_per_kg=min_acceptable_price_per_kg,
-            fallback_net_per_kg=fallback_net_per_kg,
-            version=1,
-            created_at=now,
-            updated_at=now,
-        )
-        _assert_lot_invariant(lot)
-        db.add(lot)
-        db.flush()
-        return lot, True
+    try:
+        with atomic_write_transaction(db):
+            stmt = for_update_query(
+                select(HarvestLot).where(HarvestLot.client_request_id == client_request_id),
+                db,
+            )
+            existing = db.scalars(stmt).first()
+            if existing is not None:
+                return _validate_existing_lot(existing)
+
+            lot = HarvestLot(
+                workspace_id=session_ctx.workspace_id,
+                client_request_id=client_request_id,
+                flower_type=flower_type.value,
+                total_kg=total_kg,
+                available_kg=total_kg,
+                reserved_kg=_ZERO_KG,
+                confirmed_sold_kg=_ZERO_KG,
+                pending_external_offer_kg=_ZERO_KG,
+                harvested_at=eff_harvested_at,
+                storage_condition=storage_condition.value,
+                district=district,
+                lat=lat,
+                lng=lng,
+                min_acceptable_price_per_kg=min_acceptable_price_per_kg,
+                fallback_net_per_kg=fallback_net_per_kg,
+                version=1,
+                created_at=now,
+                updated_at=now,
+            )
+            _assert_lot_invariant(lot)
+            db.add(lot)
+            db.flush()
+            return lot, True
+    except IntegrityError:
+        # Handles PostgreSQL READ COMMITTED concurrent INSERT race on new client_request_id.
+        existing = db.scalars(
+            select(HarvestLot).where(HarvestLot.client_request_id == client_request_id)
+        ).first()
+        if existing is not None:
+            return _validate_existing_lot(existing)
+        raise
 
 
 def create_buyer_record(
@@ -553,7 +592,7 @@ def cancel_order_and_propose_recovery(
     proposal_ttl_seconds: int = 900,
     now: datetime | None = None,
     before_commit_hook: Callable[[], None] | None = None,
-) -> tuple[Order, HarvestLot, RecoveryProposal, OptimizationResult]:
+) -> tuple[Order, HarvestLot, RecoveryProposal, OptimizationResult | None]:
     """Atomically cancel an order, restore inventory, and generate a recovery proposal (BR05, BR06, BR11)."""
     eff_now = utcnow() if now is None else _normalize_utc(now)
 
@@ -646,6 +685,7 @@ def cancel_order_and_propose_recovery(
             trigger_reason=TriggerReason.ORDER_CANCELLED,
             now=eff_now,
             proposal_ttl_seconds=proposal_ttl_seconds,
+            fallback_on_solver_limit=True,
         )
 
         if before_commit_hook is not None:
@@ -690,7 +730,7 @@ def propose_recovery_for_lot(
         )
         excluded_ids = _cancelled_standing_buyer_ids_for_lot(db, lot.workspace_id, lot.id)
 
-        return _create_proposal_record(
+        proposal, opt = _create_proposal_record(
             db,
             lot=lot,
             buyers=workspace_buyers,
@@ -700,6 +740,8 @@ def propose_recovery_for_lot(
             proposal_ttl_seconds=proposal_ttl_seconds,
             include_external_contacts=include_external_contacts,
         )
+        assert opt is not None
+        return proposal, opt
 
 
 def reject_recovery_proposal(
