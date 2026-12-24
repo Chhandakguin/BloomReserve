@@ -7,6 +7,8 @@
 const PREF_KEY = "bloomreserve_prefs_v1";
 const PROPOSAL_MAP_KEY = "bloomreserve_proposals_v1";
 const DECISION_MARKER_KEY = "bloomreserve_decision_markers_v1";
+const DRAFT_INTENT_KEY = "bloomreserve_draft_intents_v1";
+const DRAFT_CONFIRM_KEY = "bloomreserve_draft_confirmations_v1";
 const DB_NAME = "bloomreserve_offline_v1";
 const DB_VERSION = 1;
 const DRAFT_STORE = "harvest_drafts";
@@ -322,6 +324,102 @@ export function clearWorkspaceProposals(workspaceId) {
     if (k.startsWith(prefix)) memoryProposalRefs.delete(k);
   }
   return removePersistedWorkspaceProposals(workspaceId);
+}
+
+function readWorkspaceJsonMap(storageKey, workspaceId) {
+  if (!isSafeStorageKey(workspaceId)) return { map: {}, error: null };
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return { map: {}, error: null };
+    const all = JSON.parse(raw);
+    if (!all || typeof all !== "object" || Array.isArray(all)) return { map: {}, error: "corrupt_storage" };
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(all, workspaceId) &&
+      all[workspaceId] &&
+      typeof all[workspaceId] === "object" &&
+      !Array.isArray(all[workspaceId])
+        ? all[workspaceId]
+        : {};
+    return { map: { ...wsMap }, error: null };
+  } catch (err) {
+    return { map: {}, error: err?.name || err?.message || "storage_read_failed" };
+  }
+}
+
+function writeWorkspaceJsonEntry(storageKey, workspaceId, entryKey, value) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(entryKey)) {
+    return { ok: false, error: "invalid_key" };
+  }
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const all = raw ? JSON.parse(raw) : {};
+    const safeAll = all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(safeAll, workspaceId) &&
+      safeAll[workspaceId] &&
+      typeof safeAll[workspaceId] === "object" &&
+      !Array.isArray(safeAll[workspaceId])
+        ? safeAll[workspaceId]
+        : {};
+    if (value === null) {
+      delete wsMap[entryKey];
+    } else {
+      wsMap[entryKey] = value;
+    }
+    safeAll[workspaceId] = wsMap;
+    localStorage.setItem(storageKey, JSON.stringify(safeAll));
+    const verify = readWorkspaceJsonMap(storageKey, workspaceId);
+    if (verify.error) return { ok: false, error: verify.error };
+    if (value === null && Object.prototype.hasOwnProperty.call(verify.map, entryKey)) {
+      return { ok: false, error: "storage_remove_verify_failed" };
+    }
+    if (value !== null && !Object.prototype.hasOwnProperty.call(verify.map, entryKey)) {
+      return { ok: false, error: "storage_write_verify_failed" };
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_write_failed" };
+  }
+}
+
+export function persistHarvestSubmissionIntent(workspaceId, payload) {
+  if (!payload || !isSafeStorageKey(payload.client_request_id)) {
+    return { ok: false, error: "invalid_payload" };
+  }
+  return writeWorkspaceJsonEntry(DRAFT_INTENT_KEY, workspaceId, payload.client_request_id, {
+    workspace_id: workspaceId,
+    client_request_id: payload.client_request_id,
+    submitted_payload: { ...payload },
+    recorded_at: new Date().toISOString(),
+  });
+}
+
+export function readHarvestSubmissionIntents(workspaceId) {
+  return readWorkspaceJsonMap(DRAFT_INTENT_KEY, workspaceId);
+}
+
+export function removeHarvestSubmissionIntent(workspaceId, clientRequestId) {
+  return writeWorkspaceJsonEntry(DRAFT_INTENT_KEY, workspaceId, clientRequestId, null);
+}
+
+export function persistHarvestConfirmation(workspaceId, clientRequestId, harvestId) {
+  if (!isSafeStorageKey(clientRequestId) || !harvestId) {
+    return { ok: false, error: "invalid_confirmation" };
+  }
+  return writeWorkspaceJsonEntry(DRAFT_CONFIRM_KEY, workspaceId, clientRequestId, {
+    workspace_id: workspaceId,
+    client_request_id: clientRequestId,
+    harvest_id: String(harvestId),
+    confirmed_at: new Date().toISOString(),
+  });
+}
+
+export function readHarvestConfirmations(workspaceId) {
+  return readWorkspaceJsonMap(DRAFT_CONFIRM_KEY, workspaceId);
+}
+
+export function removeHarvestConfirmation(workspaceId, clientRequestId) {
+  return writeWorkspaceJsonEntry(DRAFT_CONFIRM_KEY, workspaceId, clientRequestId, null);
 }
 
 function openDraftDb() {

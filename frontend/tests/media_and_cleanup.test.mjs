@@ -108,9 +108,19 @@ test("P3-12: Retains smaller valid JPEG, rejects 2000x50 panorama & invalid MIME
 
 let bootCounter = 0;
 
-async function bootApp({ fetchImpl, initialHash = "#inspect", getUserMediaImpl, MediaRecorderCtor, createBitmapImpl, idbMock }) {
-  const ls = createStorageMock();
-  ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang: "en", onboarded: true, audioEnabled: true }));
+async function bootApp({
+  fetchImpl,
+  initialHash = "#inspect",
+  getUserMediaImpl,
+  MediaRecorderCtor,
+  createBitmapImpl,
+  idbMock,
+  localStorageMock = null,
+}) {
+  const ls = localStorageMock || createStorageMock();
+  if (!ls.getItem("bloomreserve_prefs_v1")) {
+    ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang: "en", onboarded: true, audioEnabled: true }));
+  }
   const ss = createStorageMock();
   const appListeners = new Map();
   const elementsById = new Map();
@@ -421,4 +431,123 @@ test("P3-13: IndexedDB delete failure after HTTP 201 keeps harvest visibly regis
   assert.ok(env.appEl.innerHTML.includes("Harvest registered on server!"), "Confirmed server success remains visible");
   assert.ok(env.appEl.innerHTML.includes("local draft cleanup had an issue"), "Nonblocking local cleanup warning displayed");
   assert.ok(!env.appEl.innerHTML.includes('role="alert"'), "No false submission error alert after HTTP 201");
+});
+
+test("P3-13 (Persistent reconciliation): Save offline draft -> HTTP 201 -> IDB delete fails -> reload (online & 503 offline) hides confirmed draft with total POST = 1", async () => {
+  const wsId = "ws-p313-reload";
+  const sharedLs = createStorageMock();
+  const idbBacking = new Map();
+  let failDelete = true;
+  let harvestsUnavailable = false;
+  const serverLots = [];
+  let createPosts = 0;
+
+  const idbMock = {
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => {},
+          close: () => {},
+          transaction(_n, mode) {
+            const tx = { oncomplete: null, onerror: null, error: null };
+            const store = {
+              put(rec) {
+                idbBacking.set(rec.client_request_id, structuredClone(rec));
+                queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+              },
+              get(key) {
+                const r = { result: idbBacking.get(key), onsuccess: null, onerror: null };
+                queueMicrotask(() => {
+                  if (mode === "readwrite" && failDelete) {
+                    tx.error = new Error("Simulated IDB delete failure");
+                    if (tx.onerror) tx.onerror();
+                  } else {
+                    if (r.onsuccess) r.onsuccess();
+                    if (mode === "readwrite") queueMicrotask(() => tx.oncomplete && tx.oncomplete());
+                  }
+                });
+                return r;
+              },
+              getAll() {
+                const r = { result: Array.from(idbBacking.values()).map((v) => structuredClone(v)), onsuccess: null };
+                queueMicrotask(() => r.onsuccess && r.onsuccess());
+                return r;
+              },
+              delete(key) {
+                if (!failDelete) idbBacking.delete(key);
+              },
+            };
+            tx.objectStore = () => store;
+            return tx;
+          },
+        };
+        req.result = db;
+        if (req.onsuccess) req.onsuccess();
+      });
+      return req;
+    },
+  };
+
+  const fetchImpl = async (url, opts = {}) => {
+    const method = (opts.method || "GET").toUpperCase();
+    if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "farmer", mode: "demo" });
+    if (url === "/api/harvests" && method === "GET") {
+      if (harvestsUnavailable) return jsonResponse({ detail: "Service Unavailable" }, 503);
+      return jsonResponse(serverLots);
+    }
+    if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
+    if (url === "/api/harvests" && method === "POST") {
+      createPosts += 1;
+      const body = JSON.parse(opts.body);
+      const created = { id: "lot-persisted-1", workspace_id: wsId, ...body, available_kg: body.total_kg, version: 1 };
+      serverLots.push(created);
+      return jsonResponse(created, 201);
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  };
+
+  // 1. Save a real offline draft
+  const app1 = await bootApp({ fetchImpl, initialHash: "#voice", idbMock, localStorageMock: sharedLs });
+  app1.getHarvestForm().setField("total_kg", "45");
+  app1.getHarvestForm().setField("district", "Kolaghat");
+  app1.getHarvestForm().setField("min_acceptable_price_per_kg", "44.00");
+  app1.appEl.dispatchClick("save-draft-offline");
+  await flush(14);
+  assert.equal(idbBacking.size, 1);
+  const [draftUuid] = Array.from(idbBacking.keys());
+
+  // 2. Open draft from Settings and submit -> HTTP 201, IDB delete fails!
+  app1.appEl.dispatchClick("nav", { "data-route": "settings" });
+  await flush(8);
+  app1.appEl.dispatchClick("submit-draft", { "data-draft-id": draftUuid });
+  await flush(8);
+  app1.getHarvestForm().submit();
+  await flush(18);
+  assert.equal(createPosts, 1);
+  assert.equal(idbBacking.size, 1, "Leftover draft still in IDB after failed delete");
+
+  // 3. Reload app (online): confirmed harvest visible once, NO Submit/Retry for confirmed draft, POST count stays 1
+  const appReloadOnline = await bootApp({ fetchImpl, initialHash: "#settings", idbMock, localStorageMock: sharedLs });
+  assert.ok(!appReloadOnline.appEl.innerHTML.includes(`data-draft-id="${draftUuid}"`), "Confirmed draft hidden after reload");
+  assert.ok(!appReloadOnline.appEl.innerHTML.includes('data-action="submit-draft"'));
+  assert.ok(!appReloadOnline.appEl.innerHTML.includes('data-action="retry-ambiguous-draft"'));
+  assert.equal(serverLots.length, 1);
+
+  // 4. Reload app with harvest-list endpoint unavailable (503): locally confirmed draft STILL hidden!
+  harvestsUnavailable = true;
+  const appReloadOffline = await bootApp({ fetchImpl, initialHash: "#settings", idbMock, localStorageMock: sharedLs });
+  assert.ok(!appReloadOffline.appEl.innerHTML.includes(`data-draft-id="${draftUuid}"`), "Confirmed draft hidden even when /api/harvests is 503");
+  // Handler-level guard blocks spoofed submission
+  appReloadOffline.appEl.dispatchClick("submit-draft", { "data-draft-id": draftUuid });
+  appReloadOffline.appEl.dispatchClick("retry-ambiguous-draft", { "data-draft-id": draftUuid });
+  await flush(10);
+  assert.equal(createPosts, 1, "Total POST count remains 1");
+
+  // 5. IDB deletion recovers on next reload -> leftover draft deleted AND confirmation record cleaned up
+  failDelete = false;
+  harvestsUnavailable = false;
+  await bootApp({ fetchImpl, initialHash: "#settings", idbMock, localStorageMock: sharedLs });
+  assert.equal(idbBacking.size, 0, "Leftover confirmed draft deleted once IDB recovers");
 });

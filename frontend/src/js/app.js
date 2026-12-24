@@ -23,6 +23,12 @@ import {
   deleteOfflineDraft,
   listOfflineDrafts,
   loadPrefs,
+  persistHarvestConfirmation,
+  persistHarvestSubmissionIntent,
+  readHarvestConfirmations,
+  readHarvestSubmissionIntents,
+  removeHarvestConfirmation,
+  removeHarvestSubmissionIntent,
   saveOfflineDraft,
   savePrefs,
 } from "./store.js";
@@ -508,6 +514,9 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
     state.harvests = Array.isArray(harvests) ? harvests : [];
     state.buyers = Array.isArray(buyers) ? buyers : [];
     state.orders = Array.isArray(orders) ? orders : [];
+    if (role === "farmer") {
+      await refreshDrafts();
+    }
 
     if (state.harvests.length > 0) {
       if (targetLotId && state.harvests.some((l) => l.id === targetLotId)) {
@@ -579,14 +588,75 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
   }
 }
 
+function isDraftConfirmedForWorkspace(wsId, clientRequestId) {
+  if (!wsId || !clientRequestId) return false;
+  if (confirmedHarvestRequestIds.has(`${wsId}::${clientRequestId}`)) return true;
+  const { map: confirms } = readHarvestConfirmations(wsId);
+  if (Object.prototype.hasOwnProperty.call(confirms, clientRequestId)) return true;
+  if ((state.harvests || []).some((l) => l && String(l.client_request_id) === String(clientRequestId))) {
+    return true;
+  }
+  return false;
+}
+
 async function refreshDrafts() {
   if (!state.session || state.session.role !== "farmer" || !state.session.workspace_id) {
     state.offlineDrafts = [];
     return;
   }
-  const rows = await listOfflineDrafts(state.session.workspace_id);
-  // P3-13: Filter out any draft whose client_request_id was already confirmed on the server.
-  state.offlineDrafts = rows.filter((r) => r && !confirmedHarvestRequestIds.has(r.client_request_id));
+  const wsId = state.session.workspace_id;
+  const rows = await listOfflineDrafts(wsId);
+  const { map: confirms } = readHarvestConfirmations(wsId);
+  const { map: intents } = readHarvestSubmissionIntents(wsId);
+  const serverReqIds = new Set(
+    (state.harvests || []).map((l) => (l && l.client_request_id ? String(l.client_request_id) : "")).filter(Boolean)
+  );
+
+  const visible = [];
+  const cleanupTasks = [];
+
+  for (const row of rows) {
+    if (!row || !row.client_request_id) continue;
+    const reqId = String(row.client_request_id);
+    const isConfirmed =
+      confirmedHarvestRequestIds.has(`${wsId}::${reqId}`) ||
+      Object.prototype.hasOwnProperty.call(confirms, reqId) ||
+      serverReqIds.has(reqId);
+
+    if (isConfirmed) {
+      confirmedHarvestRequestIds.add(`${wsId}::${reqId}`);
+      // Retry local IndexedDB deletion separately; remove confirmation ONLY after deletion succeeds.
+      cleanupTasks.push(
+        deleteOfflineDraft(wsId, reqId).then((rm) => {
+          if (rm && rm.ok) {
+            removeHarvestConfirmation(wsId, reqId);
+            removeHarvestSubmissionIntent(wsId, reqId);
+          }
+        })
+      );
+      continue;
+    }
+
+    // If a persisted submission intent exists for this draft, keep it locked as ambiguous_unconfirmed.
+    if (
+      Object.prototype.hasOwnProperty.call(intents, reqId) &&
+      intents[reqId] &&
+      intents[reqId].submitted_payload
+    ) {
+      visible.push({
+        ...row,
+        sync_status: "ambiguous_unconfirmed",
+        submitted_payload: { ...intents[reqId].submitted_payload },
+      });
+    } else {
+      visible.push(row);
+    }
+  }
+
+  state.offlineDrafts = visible;
+  if (cleanupTasks.length > 0) {
+    await Promise.allSettled(cleanupTasks);
+  }
 }
 
 function renderShell(innerHtml) {
@@ -1052,6 +1122,22 @@ async function submitHarvestPayload(payload) {
   const d = getDict(state.lang);
   const wsId = state.session && state.session.workspace_id;
   if (!state.session || state.session.role !== "farmer" || !wsId) return;
+  if (!payload || !payload.client_request_id) return;
+
+  // P3-13 Handler-level reconciliation guard: never resubmit a locally or server-confirmed draft.
+  if (isDraftConfirmedForWorkspace(wsId, payload.client_request_id)) {
+    state.pendingHarvestSubmission = null;
+    state.editingDraftId = null;
+    state.harvestForm = blankHarvestForm();
+    state.notices.harvestForm = d.harvestSavedMsg;
+    state.errors.harvestForm = null;
+    await refreshDrafts();
+    render();
+    return;
+  }
+
+  // P3-13 Step 1: Persist submission intent with existing UUID & immutable payload BEFORE POST.
+  persistHarvestSubmissionIntent(wsId, payload);
 
   state.busy.harvestSave = true;
   state.errors.harvestForm = null;
@@ -1070,13 +1156,16 @@ async function submitHarvestPayload(payload) {
   } catch (err) {
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     if (err instanceof ApiError && err.networkError) {
-      // P3-07: Preserve exact submitted payload & UUID on ambiguous network failure for idempotent replay.
       const immutablePayload = { ...payload };
-      await saveOfflineDraft(wsId, {
-        ...immutablePayload,
-        sync_status: "ambiguous_unconfirmed",
-        submitted_payload: immutablePayload,
-      });
+      try {
+        await saveOfflineDraft(wsId, {
+          ...immutablePayload,
+          sync_status: "ambiguous_unconfirmed",
+          submitted_payload: immutablePayload,
+        });
+      } catch {
+        // Submission intent remains persisted in localStorage for reconciliation.
+      }
       state.pendingHarvestSubmission = {
         client_request_id: immutablePayload.client_request_id,
         submitted_payload: immutablePayload,
@@ -1085,6 +1174,10 @@ async function submitHarvestPayload(payload) {
       await refreshDrafts();
       state.errors.harvestForm = `${err.message} ${d.ambiguousDraftNotice}`;
     } else {
+      // Definitive non-network error (e.g. 422/409): clear intent if not confirmed.
+      if (!(err instanceof ApiError && err.status === 409)) {
+        removeHarvestSubmissionIntent(wsId, payload.client_request_id);
+      }
       state.errors.harvestForm = err.message || "Could not save harvest.";
     }
     state.busy.harvestSave = false;
@@ -1092,9 +1185,16 @@ async function submitHarvestPayload(payload) {
     return;
   }
 
-  // P3-13: Record confirmed server success BEFORE local IndexedDB cleanup so cleanup
-  // failures can NEVER turn a confirmed HTTP 201 into a false submission failure or duplicate lot.
-  confirmedHarvestRequestIds.add(payload.client_request_id);
+  // P3-13 Step 2: Record workspace-scoped confirmation BEFORE attempting IndexedDB deletion.
+  confirmedHarvestRequestIds.add(`${wsId}::${payload.client_request_id}`);
+  const confirmRes = persistHarvestConfirmation(wsId, payload.client_request_id, confirmedLot.id);
+  if (confirmRes.ok) {
+    removeHarvestSubmissionIntent(wsId, payload.client_request_id);
+  } else {
+    // Step 8: If confirmation persistence fails, preserve the earlier submission-intent record.
+    state.notices.localCleanup = d.localCleanupWarning;
+  }
+
   state.lastCreatedLotId = confirmedLot.id;
   state.selectedLotId = confirmedLot.id;
   state.inspectLotId = confirmedLot.id;
@@ -1109,10 +1209,13 @@ async function submitHarvestPayload(payload) {
   state.busy.harvestSave = false;
   render();
 
-  // Separate local housekeeping & workspace refresh
+  // Separate local housekeeping: remove confirmation ONLY after successful IndexedDB deletion.
   try {
     const rm = await deleteOfflineDraft(wsId, payload.client_request_id);
-    if (!rm || !rm.ok) {
+    if (rm && rm.ok) {
+      removeHarvestConfirmation(wsId, payload.client_request_id);
+      removeHarvestSubmissionIntent(wsId, payload.client_request_id);
+    } else {
       state.notices.localCleanup = d.localCleanupWarning;
     }
   } catch {
@@ -1937,6 +2040,11 @@ appEl.addEventListener("click", async (ev) => {
       const wsId = state.session && state.session.workspace_id;
       if (!state.session || state.session.role !== "farmer" || !wsId) break;
       const draftId = btn.getAttribute("data-draft-id");
+      if (isDraftConfirmedForWorkspace(wsId, draftId)) {
+        await refreshDrafts();
+        render();
+        break;
+      }
       const draft = state.offlineDrafts.find(
         (x) => x.client_request_id === draftId && String(x.workspace_id) === String(wsId)
       );
@@ -1974,6 +2082,11 @@ appEl.addEventListener("click", async (ev) => {
       const wsId = state.session && state.session.workspace_id;
       if (!state.session || state.session.role !== "farmer" || !wsId) break;
       const draftId = btn.getAttribute("data-draft-id");
+      if (isDraftConfirmedForWorkspace(wsId, draftId)) {
+        await refreshDrafts();
+        render();
+        break;
+      }
       const draft = state.offlineDrafts.find(
         (x) =>
           x.client_request_id === draftId &&
