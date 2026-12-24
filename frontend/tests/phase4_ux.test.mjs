@@ -11,7 +11,7 @@ import {
 } from "../src/js/store.js";
 import { renderBuyer } from "../src/js/views/buyer.js";
 import { renderHarvestsOrders } from "../src/js/views/harvests.js";
-import { renderHome } from "../src/js/views/home.js";
+import { buildNaturalSellingSummary, renderHome } from "../src/js/views/home.js";
 import { renderInspection } from "../src/js/views/inspection.js";
 import { renderSettings } from "../src/js/views/settings.js";
 import { renderWelcome } from "../src/js/views/welcome.js";
@@ -509,4 +509,138 @@ test("UX-05 & UX-08: Buyer farmer-only action opens confirmation dialog without 
   assert.equal(switchCalls, 1);
   assert.ok(recoveryGets >= 1, "Farmer return automatically fetches recovery proposal created by Buyer cancel");
   assert.ok(html.includes("₹420.00"), "Auto-hydrated proposal projected earnings appear without manual click");
+});
+
+test("Natural-language selling summary handles zero, partial (55 kg / ₹2,650 / 45 kg), and full reservations across EN/BN/HI with spoken audio", async () => {
+  const wsId = "ws-summary";
+  const zeroLot = { id: "lot-0", workspace_id: wsId, flower_type: "marigold", total_kg: "100.000", confirmed_sold_kg: "0.000", available_kg: "100.000", pending_external_offer_kg: "0.000", version: 1 };
+  const partialLot = { id: "lot-55", workspace_id: wsId, flower_type: "marigold", total_kg: "100.000", confirmed_sold_kg: "55.000", available_kg: "45.000", pending_external_offer_kg: "0.000", version: 2 };
+  const partialOrders = [
+    { id: "o-1", harvest_lot_id: "lot-55", quantity_kg: "25.000", unit_price: "46.00", status: "platform_verified_confirmed" },
+    { id: "o-2", harvest_lot_id: "lot-55", quantity_kg: "30.000", unit_price: "50.00", status: "platform_verified_confirmed" },
+  ];
+  const fullLot = { id: "lot-100f", workspace_id: wsId, flower_type: "rose", total_kg: "100.000", confirmed_sold_kg: "100.000", available_kg: "0.000", pending_external_offer_kg: "0.000", version: 3 };
+  const fullOrders = [
+    { id: "o-f1", harvest_lot_id: "lot-100f", quantity_kg: "100.000", unit_price: "40.00", status: "platform_verified_confirmed" },
+  ];
+
+  // Zero, partial, and full summaries across EN/BN/HI
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    const z = buildNaturalSellingSummary(zeroLot, [], d);
+    const p = buildNaturalSellingSummary(partialLot, partialOrders, d);
+    const f = buildNaturalSellingSummary(fullLot, fullOrders, d);
+
+    assert.equal(z.kind, "zero");
+    assert.ok(z.text.includes("100 kg"), `${lang} zero includes total`);
+    assert.ok(/No payment has been received|কোনো টাকা এখনো পাওয়া যায়নি|कोई भुगतान प्राप्त नहीं हुआ/.test(z.text), `${lang} zero clarifies unpaid`);
+
+    assert.equal(p.kind, "partial");
+    assert.ok(p.text.includes("100 kg"), `${lang} partial includes total`);
+    assert.ok(p.text.includes("55 kg"), `${lang} partial includes reserved`);
+    assert.ok(p.text.includes("₹2,650.00"), `${lang} partial includes exact gross value ₹2,650.00`);
+    assert.ok(p.text.includes("45 kg"), `${lang} partial includes remaining unsold`);
+    assert.ok(/payment has not been received yet|টাকা এখনো পাওয়া যায়নি|भुगतान अभी प्राप्त नहीं हुआ/.test(p.text), `${lang} partial distinguishes reserved from paid`);
+
+    assert.equal(f.kind, "full");
+    assert.ok(f.text.includes("100 kg"), `${lang} full includes total/reserved`);
+    assert.ok(f.text.includes("₹4,000.00"), `${lang} full includes exact gross value`);
+    assert.ok(/payment has not been received yet|টাকা এখনো পাওয়া যায়নি|भुगतान अभी प्राप्त नहीं हुआ/.test(f.text), `${lang} full distinguishes reserved from paid`);
+  }
+
+  // Exact Farmer Home render includes localized summary and spoken button
+  const rendered = renderHome({
+    lang: "en",
+    session: { workspace_id: wsId, role: "farmer" },
+    harvests: [partialLot],
+    orders: partialOrders,
+    selectedLotId: partialLot.id,
+    lotThumbnails: {},
+    busy: {},
+    errors: {},
+    notices: {},
+  });
+  assert.ok(rendered.includes("100 kg total, buyers found for 55 kg, potential gross earnings ₹2,650.00, and no confirmed buyers for the remaining 45 kg."));
+  assert.ok(rendered.includes('data-action="speak-selling-summary"'));
+
+  // Handler test for Web Speech synthesis + language switch cancel + fallback
+  const spoken = [];
+  let cancelCount = 0;
+  const ls = createStorageMock();
+  ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang: "en", onboarded: true, audioEnabled: true }));
+  const ss = createStorageMock();
+  const listeners = new Map();
+  let html = "";
+  const appEl = {
+    get innerHTML() { return html; },
+    set innerHTML(v) { html = String(v); },
+    addEventListener(t, fn) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+    querySelector: () => null,
+    dispatchClick(action, attrs = {}) {
+      const all = { "data-action": action, ...attrs };
+      const btn = { getAttribute: (k) => (k in all ? String(all[k]) : null) };
+      for (const fn of listeners.get("click") || []) {
+        fn({ target: { closest: (sel) => (sel === "[data-action]" ? btn : null) }, preventDefault() {} });
+      }
+    },
+  };
+  class MockUtterance {
+    constructor(text) {
+      this.text = text;
+      this.lang = "";
+      this.rate = 1;
+      this.onend = null;
+      this.onerror = null;
+    }
+  }
+  globalThis.localStorage = ls;
+  globalThis.sessionStorage = ss;
+  globalThis.indexedDB = undefined;
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true, writable: true });
+  globalThis.document = { documentElement: { lang: "en" }, getElementById: (id) => (id === "app" ? appEl : null), querySelectorAll: () => [] };
+  globalThis.window = {
+    indexedDB: undefined,
+    location: { hash: "#home" },
+    scrollTo: () => {},
+    addEventListener: () => {},
+    SpeechSynthesisUtterance: MockUtterance,
+    speechSynthesis: {
+      speak(u) { spoken.push({ text: u.text, lang: u.lang }); },
+      cancel() { cancelCount += 1; },
+    },
+  };
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/sessions/me")) return jsonResponse({ workspace_id: wsId, role: "farmer", mode: "demo_isolated", expires_at: "2026-12-26T00:00:00Z" });
+    if (u.endsWith("/api/harvests")) return jsonResponse([partialLot]);
+    if (u.endsWith("/api/buyers")) return jsonResponse([]);
+    if (u.endsWith("/api/orders")) return jsonResponse(partialOrders);
+    return jsonResponse([]);
+  };
+
+  await import(`../src/js/app.js?summary_tts=${Date.now()}`);
+  await flush(16);
+  appEl.dispatchClick("speak-selling-summary", { "data-lot-id": partialLot.id });
+  await flush(6);
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0].lang, "en-IN");
+  assert.ok(spoken[0].text.includes("₹2,650.00"));
+  assert.ok(html.includes("Stop Audio"), "Active summary speech shows Stop Audio");
+
+  // Toggle language EN -> BN cancels active EN utterance; speaking again uses bn-IN
+  appEl.dispatchClick("toggle-lang");
+  await flush(6);
+  assert.ok(cancelCount >= 1, "Language change stops active summary speech");
+  appEl.dispatchClick("speak-selling-summary", { "data-lot-id": partialLot.id });
+  await flush(6);
+  assert.equal(spoken.length, 2);
+  assert.equal(spoken[1].lang, "bn-IN");
+  assert.ok(spoken[1].text.includes("₹2,650.00"));
+
+  // Unavailable speechSynthesis falls back gracefully without crashing
+  globalThis.window.speechSynthesis = undefined;
+  appEl.dispatchClick("speak-selling-summary", { "data-lot-id": partialLot.id }); // stops current
+  appEl.dispatchClick("speak-selling-summary", { "data-lot-id": partialLot.id }); // attempts unavailable
+  await flush(6);
+  assert.ok(html.includes(getDict("bn").sellingSummaryAudioUnavailable), "Shows graceful notice when browser speech is unavailable");
 });

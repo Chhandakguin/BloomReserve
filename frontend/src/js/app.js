@@ -59,7 +59,7 @@ import {
 import { renderBuyer } from "./views/buyer.js";
 import { renderExplainability } from "./views/explainability.js";
 import { renderHarvestsOrders } from "./views/harvests.js";
-import { renderHome } from "./views/home.js";
+import { buildNaturalSellingSummary, renderHome } from "./views/home.js";
 import { renderInfoPage } from "./views/info.js";
 import { renderInspection } from "./views/inspection.js";
 import { renderOnboarding } from "./views/onboarding.js";
@@ -163,6 +163,7 @@ const state = {
   authoritativeTts: null,
   reportedTerminalStatus: null,
   audioPlayingId: null,
+  summaryAudioLotId: null,
   ttsNotice: null,
   offlineDrafts: [],
   busy: {},
@@ -182,6 +183,7 @@ let buyerReqSeq = 0;
 const confirmedHarvestRequestIds = new Set();
 // Audio playback token is strictly separated from per-proposal status evidence & mutations.
 let audioPlaySeq = 0;
+let summarySpeechSeq = 0;
 let proposalExpiryTimer = null;
 let lastExpiryRefreshKey = null;
 const recoveryStore = createRecoveryStore();
@@ -195,10 +197,23 @@ function clearProposalExpiryTimer() {
   }
 }
 
+function stopSummarySpeech() {
+  summarySpeechSeq += 1;
+  state.summaryAudioLotId = null;
+  if (typeof window !== "undefined" && window.speechSynthesis && typeof window.speechSynthesis.cancel === "function") {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore browser speech synthesis cancellation failures.
+    }
+  }
+}
+
 function invalidateProposalAudio() {
   audioPlaySeq += 1;
   state.busy.tts = false;
   stopActiveAudio();
+  stopSummarySpeech();
   state.audioPlayingId = null;
 }
 
@@ -418,6 +433,8 @@ async function refreshProposalById(
 
 function setLang(code) {
   if (!["bn", "en", "hi", "sat"].includes(code)) return;
+  invalidateProposalAudio();
+  if (state.notices) state.notices.summaryAudio = null;
   state.lang = code;
   document.documentElement.lang = code;
   savePrefs({ lang: code });
@@ -2637,6 +2654,58 @@ appEl.addEventListener("click", async (ev) => {
     case "play-tts":
       await handlePlayTts(btn.getAttribute("data-proposal-id"), btn.getAttribute("data-tts-lang") || "bn-IN");
       break;
+    case "speak-selling-summary": {
+      const lotId = btn.getAttribute("data-lot-id");
+      const d = getDict(state.lang);
+      if (state.summaryAudioLotId && String(state.summaryAudioLotId) === String(lotId)) {
+        stopSummarySpeech();
+        state.notices.summaryAudio = null;
+        render();
+        break;
+      }
+      const lot = (state.harvests || []).find((l) => String(l.id) === String(lotId));
+      const summary = buildNaturalSellingSummary(lot, state.orders || [], d);
+      if (!lot || !summary) break;
+      invalidateProposalAudio();
+      state.notices.summaryAudio = null;
+      const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+      const Utter = typeof window !== "undefined" ? window.SpeechSynthesisUtterance : null;
+      if (!synth || typeof synth.speak !== "function" || typeof Utter !== "function") {
+        state.notices.summaryAudio = d.sellingSummaryAudioUnavailable;
+        render();
+        break;
+      }
+      const speechLang = state.lang === "bn" ? "bn-IN" : state.lang === "hi" ? "hi-IN" : "en-IN";
+      const mySeq = ++summarySpeechSeq;
+      try {
+        const utterance = new Utter(summary.text);
+        utterance.lang = speechLang;
+        utterance.rate = 0.95;
+        state.summaryAudioLotId = lot.id;
+        utterance.onend = () => {
+          if (mySeq === summarySpeechSeq && String(state.summaryAudioLotId) === String(lot.id)) {
+            state.summaryAudioLotId = null;
+            render();
+          }
+        };
+        utterance.onerror = () => {
+          if (mySeq === summarySpeechSeq && String(state.summaryAudioLotId) === String(lot.id)) {
+            state.summaryAudioLotId = null;
+            state.notices.summaryAudio = d.sellingSummaryAudioUnavailable;
+            render();
+          }
+        };
+        render();
+        synth.speak(utterance);
+      } catch {
+        if (mySeq === summarySpeechSeq) {
+          state.summaryAudioLotId = null;
+          state.notices.summaryAudio = d.sellingSummaryAudioUnavailable;
+          render();
+        }
+      }
+      break;
+    }
     case "share-whatsapp":
       handleShareWhatsApp(btn.getAttribute("data-proposal-id"), btn.getAttribute("data-buyer-id"));
       break;

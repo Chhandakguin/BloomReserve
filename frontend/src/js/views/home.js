@@ -7,6 +7,7 @@
  */
 import {
   computeGrossOrderValueInr,
+  decimalToScaledBigInt,
   esc,
   fmtInr,
   fmtKg,
@@ -198,6 +199,35 @@ function renderProposalBody(state, prop, lot, d, policy) {
   </div>`;
 }
 
+/**
+ * Build a localized natural-language selling summary from actual lot and order data.
+ * Handles zero, partial, and fully reserved harvests dynamically using exact BigInt units.
+ * Never hardcodes values and explicitly distinguishes reserved stock from received payments.
+ */
+export function buildNaturalSellingSummary(lot, orders, dict) {
+  if (!lot || !dict) return null;
+  const buyerReservedRaw = sumKgDecimals(lot.confirmed_sold_kg || "0", lot.reserved_kg || "0") || "0.000";
+  const unsoldRaw = lot.available_kg ?? "0.000";
+  const reservedMilli = decimalToScaledBigInt(buyerReservedRaw, 3) ?? 0n;
+  const unsoldMilli = decimalToScaledBigInt(unsoldRaw, 3) ?? 0n;
+  const grossRaw = computeGrossOrderValueInr(orders || [], lot.id);
+
+  const values = {
+    totalKg: fmtKg(lot.total_kg),
+    reservedKg: fmtKg(buyerReservedRaw),
+    unsoldKg: fmtKg(unsoldRaw),
+    grossValue: fmtInr(grossRaw),
+  };
+
+  if (reservedMilli <= 0n) {
+    return { kind: "zero", text: dict.sellingSummaryZero(values) };
+  }
+  if (unsoldMilli <= 0n) {
+    return { kind: "full", text: dict.sellingSummaryFull(values) };
+  }
+  return { kind: "partial", text: dict.sellingSummaryPartial(values) };
+}
+
 export function renderHome(state) {
   const d = getDict(state.lang);
   if (!state.session || state.session.role !== "farmer") {
@@ -309,6 +339,34 @@ export function renderHome(state) {
         <span class="font-label text-[11px] text-on-surface-variant leading-tight">${esc(d.metricPendingExternalNote)}</span>
       </div>
     </section>
+
+    ${(() => {
+      const summary = buildNaturalSellingSummary(lot, state.orders || [], d);
+      if (!summary) return "";
+      const isSpeakingSummary = state.summaryAudioLotId === lot.id;
+      return `<section class="rounded-xl bg-surface-container p-4 md:p-5 flex flex-col gap-3 border-l-4 ${
+        summary.kind === "full"
+          ? "border-risk-low"
+          : summary.kind === "partial"
+            ? "border-primary"
+            : "border-outline/40"
+      }" aria-label="${esc(d.sellingSummaryTitle)}">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-md text-primary">${esc(d.sellingSummaryTitle)}</h2>
+          <button type="button" data-action="speak-selling-summary" data-lot-id="${esc(lot.id)}"
+            class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
+            ${isSpeakingSummary ? icons.stop("w-4 h-4") : icons.speaker("w-4 h-4")}
+            <span>${esc(isSpeakingSummary ? d.sellingSummaryStop : d.sellingSummaryListen)}</span>
+          </button>
+        </div>
+        <p class="font-body text-body-md text-on-surface leading-relaxed">${esc(summary.text)}</p>
+        ${
+          state.notices && state.notices.summaryAudio
+            ? `<p role="status" class="font-label text-label-sm text-on-surface-variant">${esc(state.notices.summaryAudio)}</p>`
+            : ""
+        }
+      </section>`;
+    })()}
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       ${renderRecoveryPanel(state, lot, d, policy)}

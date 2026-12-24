@@ -123,7 +123,7 @@ export function hasMaxDecimals(raw, maxDecimals) {
 }
 
 /** Exact integer scaling helpers (zero IEEE-754 rounding drift). */
-function decimalToScaledBigInt(raw, scaleDigits) {
+export function decimalToScaledBigInt(raw, scaleDigits) {
   if (!isValidDecimalString(raw)) return null;
   const s = String(raw).trim();
   const neg = s.startsWith("-");

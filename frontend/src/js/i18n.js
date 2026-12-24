@@ -99,6 +99,16 @@ const EN = {
   metricProjectedRecoveryNote: "Before your approval",
   metricPendingExternal: "Pending external offers",
   metricPendingExternalNote: "Awaiting buyer reply",
+  sellingSummaryTitle: "Your Harvest Summary",
+  sellingSummaryListen: "Listen to Summary",
+  sellingSummaryStop: "Stop Audio",
+  sellingSummaryAudioUnavailable: "Spoken summary is unavailable on this browser — please read the text above.",
+  sellingSummaryZero: ({ totalKg, unsoldKg }) =>
+    `${totalKg} total. No buyers have reserved this harvest yet. ${unsoldKg} remains unsold. No payment has been received.`,
+  sellingSummaryPartial: ({ totalKg, reservedKg, grossValue, unsoldKg }) =>
+    `${totalKg} total, buyers found for ${reservedKg}, potential gross earnings ${grossValue}, and no confirmed buyers for the remaining ${unsoldKg}. These orders reserve stock — payment has not been received yet.`,
+  sellingSummaryFull: ({ totalKg, reservedKg, grossValue }) =>
+    `${totalKg} total, buyers found for all ${reservedKg}, potential gross earnings ${grossValue}, and no unsold quantity remains. These orders reserve stock — payment has not been received yet.`,
   inspectPhoto: "Inspect Photo & Risk",
   addHarvest: "+ Add Harvest Lot",
   runRecovery: "Find Backup Buyers",
@@ -665,6 +675,16 @@ const BN = {
   metricProjectedRecoveryNote: "আপনার অনুমোদনের আগে",
   metricPendingExternal: "অপেক্ষমাণ বাহ্যিক প্রস্তাব",
   metricPendingExternalNote: "ক্রেতার উত্তরের অপেক্ষায়",
+  sellingSummaryTitle: "আপনার ফসলের সহজ সারসংক্ষেপ",
+  sellingSummaryListen: "সারসংক্ষেপ শুনুন",
+  sellingSummaryStop: "অডিও থামান",
+  sellingSummaryAudioUnavailable: "এই ব্রাউজারে অডিও শোনা যাচ্ছে না — অনুগ্রহ করে উপরের লেখাটি পড়ুন।",
+  sellingSummaryZero: ({ totalKg, unsoldKg }) =>
+    `মোট ${totalKg} ফুল। এই ফসলের জন্য এখনো কোনো ক্রেতা অর্ডার নিশ্চিত করেননি। পুরো ${unsoldKg} এখনো অবিক্রিত আছে। কোনো টাকা এখনো পাওয়া যায়নি।`,
+  sellingSummaryPartial: ({ totalKg, reservedKg, grossValue, unsoldKg }) =>
+    `মোট ${totalKg} ফুল, ${reservedKg}-এর জন্য ক্রেতা পাওয়া গেছে, সম্ভাব্য মোট মূল্য ${grossValue}, এবং বাকি ${unsoldKg}-এর জন্য এখনো কোনো নিশ্চিত ক্রেতা নেই। এই অর্ডারগুলো স্টক ধরে রেখেছে — টাকা এখনো পাওয়া যায়নি।`,
+  sellingSummaryFull: ({ totalKg, reservedKg, grossValue }) =>
+    `মোট ${totalKg} ফুলের পুরো ${reservedKg}-এর জন্যই ক্রেতা পাওয়া গেছে। সম্ভাব্য মোট মূল্য ${grossValue}, এবং কোনো ফুল অবিক্রিত নেই। এই অর্ডারগুলো স্টক ধরে রেখেছে — টাকা এখনো পাওয়া যায়নি।`,
   inspectPhoto: "ছবি ও ঝুঁকি পরীক্ষা",
   addHarvest: "+ নতুন ফসল যোগ করুন",
   runRecovery: "বিকল্প ক্রেতা খুঁজুন",
@@ -1223,6 +1243,16 @@ const HI = {
   metricProjectedRecoveryNote: "आपकी स्वीकृति से पहले",
   metricPendingExternal: "लंबित बाहरी प्रस्ताव",
   metricPendingExternalNote: "खरीदार के उत्तर की प्रतीक्षा",
+  sellingSummaryTitle: "आपकी फसल का सरल सारांश",
+  sellingSummaryListen: "सारांश सुनें",
+  sellingSummaryStop: "ऑडियो रोकें",
+  sellingSummaryAudioUnavailable: "इस ब्राउज़र में ऑडियो उपलब्ध नहीं है — कृपया ऊपर लिखा पाठ पढ़ें।",
+  sellingSummaryZero: ({ totalKg, unsoldKg }) =>
+    `कुल ${totalKg} फूल हैं। इस फसल के लिए अभी किसी खरीदार ने ऑर्डर पक्का नहीं किया है। पूरा ${unsoldKg} अभी बिना बिका है। अभी कोई भुगतान प्राप्त नहीं हुआ है।`,
+  sellingSummaryPartial: ({ totalKg, reservedKg, grossValue, unsoldKg }) =>
+    `कुल ${totalKg} फूल, ${reservedKg} के लिए खरीदार मिल गए हैं, अनुमानित कुल मूल्य ${grossValue}, और बचे हुए ${unsoldKg} के लिए अभी कोई पक्का खरीदार नहीं है। ये ऑर्डर स्टॉक आरक्षित करते हैं — भुगतान अभी प्राप्त नहीं हुआ है।`,
+  sellingSummaryFull: ({ totalKg, reservedKg, grossValue }) =>
+    `कुल ${totalKg} फूलों में से पूरे ${reservedKg} के लिए खरीदार मिल गए हैं। अनुमानित कुल मूल्य ${grossValue} है और कोई फूल बिना बिका नहीं बचा है। ये ऑर्डर स्टॉक आरक्षित करते हैं — भुगतान अभी प्राप्त नहीं हुआ है।`,
   inspectPhoto: "फोटो और जोखिम जाँचें",
   addHarvest: "+ नई फसल जोड़ें",
   runRecovery: "वैकल्पिक खरीदार खोजें",
