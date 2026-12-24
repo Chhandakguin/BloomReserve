@@ -146,7 +146,7 @@ export function shouldSuppressActiveFinancialClaims(state, prop) {
   if (!prop) return true;
   if (pendingRecoveryStatus(state, prop)) return true;
   if (isHistoricalProposalStatus(prop.status)) return true;
-  if (state.decisionUnresolved || state.proposalUnresolvedLocked) return true;
+  if (state.decisionUnresolved || state.proposalUnresolvedLocked || state.recoveryStorageUnreadable) return true;
   return false;
 }
 
@@ -162,29 +162,30 @@ export function deriveRecoveryUiPolicy(state, lotId) {
   const reportedStatus = proposal ? pendingRecoveryStatus(state, proposal) : null;
   const clientExpired = proposal ? isProposalClientExpired(proposal) : false;
   const decisionUnresolved = Boolean(state.decisionUnresolved);
+  const storageUnreadable = Boolean(state.recoveryStorageUnreadable);
   const busyRecovery = Boolean(state.busy && state.busy.recovery);
   const busyDecision = Boolean(state.busy && state.busy.decision);
   const busyRefresh = Boolean(state.busy && state.busy.proposalRefresh);
   const busyTts = Boolean(state.busy && state.busy.tts);
   const needsReconcile = Boolean(
-    state.proposalNeedsReconcile || busyRefresh || clientExpired || decisionUnresolved
+    state.proposalNeedsReconcile || busyRefresh || clientExpired || decisionUnresolved || storageUnreadable
   );
   const suppressFinancials = shouldSuppressActiveFinancialClaims(state, proposal);
   const suppressDetails = Boolean(
-    reportedStatus || decisionUnresolved || state.proposalUnresolvedLocked
+    reportedStatus || decisionUnresolved || storageUnreadable || state.proposalUnresolvedLocked
   );
   const isHistorical = Boolean(
     proposal && (suppressFinancials || isHistoricalProposalStatus(proposal.status))
   );
-  const canDecide = isProposalActionable(proposal, state.session, lotId, {
+  const canDecide = !storageUnreadable && isProposalActionable(proposal, state.session, lotId, {
     needsReconcile: needsReconcile || decisionUnresolved,
     refreshing: busyRefresh,
     decisionBusy: busyDecision,
     recoveryBusy: busyRecovery,
   });
-  const canRecompute = !busyRecovery && !busyDecision && !decisionUnresolved;
+  const canRecompute = !busyRecovery && !busyDecision && !decisionUnresolved && !storageUnreadable;
   const canPlayAudio = Boolean(
-    proposal && !busyTts && !busyDecision && !needsReconcile && !decisionUnresolved
+    proposal && !busyTts && !busyDecision && !needsReconcile && !decisionUnresolved && !storageUnreadable
   );
   const canCheckStatus = Boolean(
     proposal && !busyRefresh && !busyDecision && !busyRecovery

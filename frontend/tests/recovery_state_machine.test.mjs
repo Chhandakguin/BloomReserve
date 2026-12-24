@@ -189,7 +189,7 @@ function installEnv({ fetchImpl, sessionStorage }) {
 
 // --- Phase B: Storage failure & proposal reference integrity ---
 
-test("Phase B (Invariant 4): Failed sessionStorage writes with readable older ref never restore outdated actionable proposal", async () => {
+test("Phase B (Invariant 4): Failed sessionStorage writes fail closed before recompute and never restore older ref after successful removal", async () => {
   const wsId = "ws-storage-1";
   const lotA = makeLot("lot-a", wsId, "marigold");
   const lotB = makeLot("lot-b", wsId, "rose");
@@ -204,7 +204,7 @@ test("Phase B (Invariant 4): Failed sessionStorage writes with readable older re
     explanation: "NEW_NO_FEASIBLE_PLAN",
   });
 
-  // sessionStorage has OLD readable ref, and ALL writes throw QuotaExceededError!
+  // 1. While sessionStorage write fails, recompute MUST abort before POST so storage never contradicts memory.
   const ss = createStorageMock({
     failWrite: true,
     initial: {
@@ -213,6 +213,7 @@ test("Phase B (Invariant 4): Failed sessionStorage writes with readable older re
       }),
     },
   });
+  let proposeCalls = 0;
 
   const env = installEnv({
     sessionStorage: ss,
@@ -222,7 +223,12 @@ test("Phase B (Invariant 4): Failed sessionStorage writes with readable older re
       if (url === "/api/harvests") return jsonResponse([lotA, lotB]);
       if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
       if (method === "GET" && url === "/api/recovery/prop-old") return jsonResponse(oldProp);
-      if (method === "POST" && url === "/api/recovery/lot-a/propose") return jsonResponse(newProp, 201);
+      if (method === "POST" && url === "/api/recovery/lot-a/propose") {
+        proposeCalls += 1;
+        // Now simulate storage write failure AFTER removal succeeded!
+        ss.failWrite = true;
+        return jsonResponse(newProp, 201);
+      }
       if (method === "GET" && url === "/api/recovery/prop-new") return jsonResponse(newProp);
       return jsonResponse({ detail: "unexpected" }, 500);
     },
@@ -232,13 +238,21 @@ test("Phase B (Invariant 4): Failed sessionStorage writes with readable older re
   await flush(14);
   assert.match(env.appEl.innerHTML, /OLD_ACTIONABLE_PLAN/);
 
-  // Recompute produces prop-new while sessionStorage.setItem throws QuotaExceededError.
+  // Attempt recompute while storage removal fails -> aborts with 0 POSTs and localized error.
+  env.appEl.dispatchClick({ "data-action": "propose-recovery", "data-lot-id": "lot-a" });
+  await flush(12);
+  assert.equal(proposeCalls, 0);
+  assert.match(env.appEl.innerHTML, /Browser storage is unavailable/);
+
+  // 2. Allow removal to succeed, then fail write when saving prop-new -> in-memory authoritative store holds prop-new.
+  ss.failWrite = false;
   env.appEl.dispatchClick({ "data-action": "propose-recovery", "data-lot-id": "lot-a" });
   await flush(14);
+  assert.equal(proposeCalls, 1);
   assert.match(env.appEl.innerHTML, /NEW_NO_FEASIBLE_PLAN/);
   assert.doesNotMatch(env.appEl.innerHTML, /OLD_ACTIONABLE_PLAN|prop-old/);
 
-  // Navigate A -> B -> A: in-memory authoritative store MUST return prop-new, NEVER prop-old from sessionStorage!
+  // Navigate A -> B -> A: in-memory authoritative store MUST return prop-new, NEVER prop-old!
   env.appEl.dispatchChange({ "data-action": "select-lot" }, "lot-b");
   await flush(12);
   env.appEl.dispatchChange({ "data-action": "select-lot" }, "lot-a");
@@ -247,23 +261,14 @@ test("Phase B (Invariant 4): Failed sessionStorage writes with readable older re
   assert.doesNotMatch(env.appEl.innerHTML, /OLD_ACTIONABLE_PLAN|prop-old|data-action="approve-recovery"/);
 });
 
-test("Phase B (Invariant 4): Failed sessionStorage read/write still preserves successful approval and rejection", async () => {
+test("Phase B (Invariant 4): Failed sessionStorage read/write fails closed for recovery mutations", async () => {
   for (const kind of ["approve", "reject"]) {
     const wsId = `ws-storage-${kind}`;
     const lotA = makeLot("lot-a", wsId);
     const pending = makeProposal({ id: "prop-1", wsId, lotId: "lot-a", explanation: "PENDING_1" });
-    const committed = makeProposal({
-      id: "prop-1",
-      wsId,
-      lotId: "lot-a",
-      status: kind === "approve" ? "approved_executed" : "rejected_by_farmer",
-      confirmed: kind === "approve" ? "360.00" : "0.00",
-      projected: "0.00",
-      explanation: `COMMITTED_${kind.toUpperCase()}`,
-    });
-
     const ss = createStorageMock({ failWrite: true, failRead: true });
-    let isCommitted = false;
+    let mutationCalls = 0;
+    let proposeCalls = 0;
 
     const env = installEnv({
       sessionStorage: ss,
@@ -272,13 +277,13 @@ test("Phase B (Invariant 4): Failed sessionStorage read/write still preserves su
         if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "farmer" });
         if (url === "/api/harvests") return jsonResponse([lotA]);
         if (url === "/api/buyers" || url === "/api/orders") return jsonResponse([]);
-        if (method === "POST" && url === "/api/recovery/lot-a/propose") return jsonResponse(pending, 201);
-        if (method === "POST" && url === `/api/recovery/prop-1/${kind}`) {
-          isCommitted = true;
-          return jsonResponse(kind === "approve" ? { proposal: committed } : committed);
+        if (method === "POST" && url === "/api/recovery/lot-a/propose") {
+          proposeCalls += 1;
+          return jsonResponse(pending, 201);
         }
-        if (method === "GET" && url === "/api/recovery/prop-1") {
-          return jsonResponse(isCommitted ? committed : pending);
+        if (method === "POST" && url === `/api/recovery/prop-1/${kind}`) {
+          mutationCalls += 1;
+          return jsonResponse({ detail: "must not be called" }, 500);
         }
         return jsonResponse({ detail: "unexpected" }, 500);
       },
@@ -286,14 +291,12 @@ test("Phase B (Invariant 4): Failed sessionStorage read/write still preserves su
 
     await import(`../src/js/app.js?phaseB_${kind}=${crypto.randomUUID()}`);
     await flush(12);
+    assert.match(env.appEl.innerHTML, /Browser storage is unavailable/);
     env.appEl.dispatchClick({ "data-action": "propose-recovery", "data-lot-id": "lot-a" });
-    await flush(12);
-    assert.match(env.appEl.innerHTML, /PENDING_1/);
-
     env.appEl.dispatchClick({ "data-action": `${kind}-recovery`, "data-proposal-id": "prop-1" });
-    await flush(16);
-    assert.match(env.appEl.innerHTML, new RegExp(`COMMITTED_${kind.toUpperCase()}`));
-    assert.doesNotMatch(env.appEl.innerHTML, /data-action="approve-recovery"/);
+    await flush(12);
+    assert.equal(proposeCalls, 0, "Unreadable storage must fail closed for recompute");
+    assert.equal(mutationCalls, 0, "Unreadable storage must fail closed for approve/reject");
   }
 });
 
@@ -673,7 +676,7 @@ test("Phase E (Model-Based): 500 deterministic seeded state transitions uphold a
 
     if (action === "propose_ok") {
       const seq = store.beginPropose(ws, lot);
-      if (seq !== null) {
+      if (seq && seq.ok !== false) {
         const status = rand() < 0.7 ? "awaiting_farmer_approval" : pick(terminalStatuses);
         const res = store.completeProposeSuccess(ws, lot, seq, makeProposal({ id: propId, wsId: ws, lotId: lot, status }));
         assert.equal(res.ok, true);
@@ -686,7 +689,7 @@ test("Phase E (Model-Based): 500 deterministic seeded state transitions uphold a
       }
     } else if (action === "propose_fail") {
       const seq = store.beginPropose(ws, lot);
-      if (seq !== null) {
+      if (seq && seq.ok !== false) {
         store.completeProposeFailure(ws, lot, seq, "500");
         // Failed propose must leave lot ref empty even when sessionStorage fails!
         assert.equal(store.getLotRef(ws, lot), null);
@@ -721,7 +724,7 @@ test("Phase E (Model-Based): 500 deterministic seeded state transitions uphold a
     } else if (action === "decision_start") {
       const kind = pick(["approve", "reject"]);
       const started = store.beginDecision(ws, lot, propId, kind);
-      if (started) {
+      if (started && started.ok !== false) {
         // Invariant 2: Can NEVER start a second decision while one is in flight or after terminal verification!
         assert.equal(inFlightMutations.has(eKey), false, "Duplicate decision started!");
         assert.equal(verifiedTerminal.has(eKey), false, "Decision started on verified terminal entity!");
@@ -741,7 +744,7 @@ test("Phase E (Model-Based): 500 deterministic seeded state transitions uphold a
           { reconcileFailedMsg: "reconcile failed" }
         );
         inFlightMutations.delete(eKey);
-        if (res.applied && !res.needsReconcile) {
+        if (res.applied && !res.needsReconcile && !res.markerRemoveFailed) {
           verifiedTerminal.set(eKey, expected);
         }
       }

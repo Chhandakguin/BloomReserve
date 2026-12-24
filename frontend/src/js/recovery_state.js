@@ -20,8 +20,12 @@
 import { isProposalClientExpired } from "./recovery.js";
 import {
   isSafeStorageKey,
+  persistDecisionMarker,
   persistProposalRef,
+  readDecisionMarker,
   readPersistedProposalRef,
+  removeDecisionMarker,
+  removePersistedProposalRef,
   removePersistedWorkspaceProposals,
 } from "./store.js";
 
@@ -60,6 +64,8 @@ export function createRecoveryStore() {
   const proposingByLot = new Map();
   /** @type {Map<string, number>} */
   const lotGenerationByLot = new Map();
+  /** @type {Map<string, string>} */
+  const storageUnreadableByLot = new Map();
 
   let clock = 0;
   let refRevision = 0;
@@ -203,21 +209,80 @@ export function createRecoveryStore() {
     return Boolean(proposingByLot.get(lotKey(wsId, lotId)));
   }
 
+  function isStorageUnreadableForLot(wsId, lotId) {
+    if (!isSafeStorageKey(wsId) || !isSafeStorageKey(lotId)) return false;
+    return storageUnreadableByLot.has(lotKey(wsId, lotId));
+  }
+
+  function restoreUnresolvedMarkerForLot(wsId, lotId, uncertainMsg = null) {
+    if (!isSafeStorageKey(wsId) || !isSafeStorageKey(lotId)) {
+      return { status: "none" };
+    }
+    const lKey = lotKey(wsId, lotId);
+    const { marker, error } = readDecisionMarker(wsId, lotId);
+    if (error) {
+      storageUnreadableByLot.set(lKey, error);
+      return { status: "storage_unreadable", error };
+    }
+    storageUnreadableByLot.delete(lKey);
+    if (!marker) {
+      return { status: "none" };
+    }
+    clearedLots.delete(lKey);
+    const existingRef = lotRefs.get(lKey);
+    if (!existingRef || String(existingRef.proposalId) !== String(marker.proposalId)) {
+      lotRefs.set(lKey, {
+        workspaceId: wsId,
+        lotId,
+        proposalId: marker.proposalId,
+        trace: null,
+        revision: ++refRevision,
+        persisted: true,
+        storageError: null,
+      });
+    }
+    const ent = ensureEntity(wsId, lotId, marker.proposalId, null);
+    if (ent.phase !== "mutating" && ent.phase !== "terminal_verified") {
+      ent.phase = "unresolved_locked";
+      ent.decisionUnresolved = true;
+      ent.unresolvedDecision = {
+        workspaceId: wsId,
+        lotId,
+        proposalId: marker.proposalId,
+        kind: marker.action,
+      };
+      if (uncertainMsg) ent.lastError = uncertainMsg;
+    }
+    return { status: "restored", marker, entity: ent };
+  }
+
   function beginPropose(wsId, lotId) {
     if (!isSafeStorageKey(wsId) || !isSafeStorageKey(lotId)) return null;
-    // A1/A2: Block recomputation while a decision is in flight OR remains unresolved.
-    if (hasUnresolvedDecisionForLot(wsId, lotId)) return null;
     const lKey = lotKey(wsId, lotId);
-    // Synchronously increment lot generation BEFORE any asynchronous operation.
+    // P3-01 / P3-09: Block recomputation while a decision is in flight, unresolved, or storage is unreadable.
+    if (hasUnresolvedDecisionForLot(wsId, lotId) || isStorageUnreadableForLot(wsId, lotId)) return null;
+    const markerCheck = readDecisionMarker(wsId, lotId);
+    if (markerCheck.error) {
+      storageUnreadableByLot.set(lKey, markerCheck.error);
+      return { ok: false, storageError: markerCheck.error };
+    }
+    if (markerCheck.marker) {
+      restoreUnresolvedMarkerForLot(wsId, lotId);
+      return { ok: false, blockedByMarker: true };
+    }
+    // P3-01 Step 2-3: Synchronously remove persisted proposal ref before sending recompute POST.
+    const rm = removePersistedProposalRef(wsId, lotId);
+    if (!rm.ok) {
+      return { ok: false, storageError: rm.error };
+    }
+    // P3-01 Step 4: Increment lot generation and invalidate outstanding reads.
     const lotGeneration = bumpLotGeneration(wsId, lotId);
     const seq = (proposeSeqByLot.get(lKey) || 0) + 1;
     proposeSeqByLot.set(lKey, seq);
     proposingByLot.set(lKey, true);
-    // Clear previous lot reference immediately in memory so an old proposal
-    // can never remain visible or actionable while recomputing or if recompute fails.
     lotRefs.delete(lKey);
     clearedLots.add(lKey);
-    return { seq, lotGeneration };
+    return { ok: true, seq, lotGeneration };
   }
 
   function completeProposeSuccess(wsId, lotId, seqOrHandle, proposal) {
@@ -356,6 +421,14 @@ export function createRecoveryStore() {
     ent.lastAuthoritativeSuccessSeq = nextTick();
     ent.lastError = null;
     if (isTerminalProposalStatus(proposal.status)) {
+      const rmMarker = removeDecisionMarker(wsId, lotId, proposalId);
+      if (!rmMarker.ok) {
+        // P3-09: If marker removal fails, remain conservatively locked until reconciliation succeeds.
+        ent.phase = "unresolved_locked";
+        ent.decisionUnresolved = true;
+        ent.lastError = decisionUncertainMsg || reconcileFailedMsg;
+        return { applied: true, markerRemoveFailed: true, entity: ent };
+      }
       ent.phase = "terminal_verified";
       ent.decisionUnresolved = false;
       ent.unresolvedDecision = null;
@@ -420,6 +493,7 @@ export function createRecoveryStore() {
   }
 
   function beginDecision(wsId, lotId, proposalId, kind) {
+    const lKey = lotKey(wsId, lotId);
     const ref = getLotRef(wsId, lotId);
     if (!ref || ref.proposalId !== proposalId) return null;
     const ent = getEntity(wsId, lotId, proposalId);
@@ -429,13 +503,30 @@ export function createRecoveryStore() {
     if (ent.terminalEvidence || isProposalClientExpired(ent.snapshot)) return null;
     if (isProposingForLot(wsId, lotId)) return null;
 
+    if (isStorageUnreadableForLot(wsId, lotId)) return { ok: false, storageError: "storage_unreadable" };
+    const markerCheck = readDecisionMarker(wsId, lotId);
+    if (markerCheck.error) {
+      storageUnreadableByLot.set(lKey, markerCheck.error);
+      return { ok: false, storageError: markerCheck.error };
+    }
+    if (markerCheck.marker) {
+      restoreUnresolvedMarkerForLot(wsId, lotId);
+      return null;
+    }
+
+    // P3-09: Persist write-ahead decision marker BEFORE sending approve/reject POST.
+    const persisted = persistDecisionMarker(wsId, lotId, proposalId, kind);
+    if (!persisted.ok) {
+      return { ok: false, storageError: persisted.error };
+    }
+
     const mutationSeq = nextTick();
     ent.phase = "mutating";
     ent.pendingDecision = { kind, mutationSeq };
     ent.activeRefreshSeq = nextTick(); // Supersede any in-flight GET for this proposal
     ent.lastError = null;
     ent.ttsNotice = null;
-    return { mutationSeq, entity: ent };
+    return { ok: true, mutationSeq, entity: ent };
   }
 
   function completeDecisionSuccess(wsId, lotId, proposalId, mutationSeq, kind, updatedProposal, { reconcileFailedMsg }) {
@@ -451,6 +542,17 @@ export function createRecoveryStore() {
       ent.pendingDecision = null;
       ent.lastError = reconcileFailedMsg;
       return { applied: true, needsReconcile: true, entity: ent };
+    }
+    const rmMarker = removeDecisionMarker(wsId, lotId, proposalId);
+    if (!rmMarker.ok) {
+      // P3-09: If marker removal fails, remain conservatively locked until reconciliation succeeds.
+      ent.phase = "unresolved_locked";
+      ent.decisionUnresolved = true;
+      ent.unresolvedDecision = { workspaceId: wsId, lotId, proposalId, kind };
+      ent.pendingDecision = null;
+      ent.snapshot = updatedProposal;
+      ent.lastError = reconcileFailedMsg;
+      return { applied: true, needsReconcile: false, markerRemoveFailed: true, entity: ent };
     }
     ent.phase = "terminal_verified";
     ent.decisionUnresolved = false;
@@ -569,6 +671,9 @@ export function createRecoveryStore() {
     for (const k of Array.from(lotGenerationByLot.keys())) {
       if (k.startsWith(prefix)) lotGenerationByLot.delete(k);
     }
+    for (const k of Array.from(storageUnreadableByLot.keys())) {
+      if (k.startsWith(prefix)) storageUnreadableByLot.delete(k);
+    }
     removePersistedWorkspaceProposals(wsId);
   }
 
@@ -578,6 +683,8 @@ export function createRecoveryStore() {
     setLotRef,
     getLotRef,
     getLotGeneration,
+    isStorageUnreadableForLot,
+    restoreUnresolvedMarkerForLot,
     getActiveEntityForLot,
     hasActiveMutationForLot,
     hasUnresolvedDecisionForLot,

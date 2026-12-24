@@ -6,6 +6,7 @@
 
 const PREF_KEY = "bloomreserve_prefs_v1";
 const PROPOSAL_MAP_KEY = "bloomreserve_proposals_v1";
+const DECISION_MARKER_KEY = "bloomreserve_decision_markers_v1";
 const DB_NAME = "bloomreserve_offline_v1";
 const DB_VERSION = 1;
 const DRAFT_STORE = "harvest_drafts";
@@ -111,15 +112,178 @@ export function readPersistedProposalRef(workspaceId, lotId) {
   }
 }
 
+export function removePersistedProposalRef(workspaceId, lotId) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) {
+    return { ok: false, error: "invalid_key" };
+  }
+  try {
+    const raw = sessionStorage.getItem(PROPOSAL_MAP_KEY);
+    if (raw) {
+      const all = JSON.parse(raw);
+      if (
+        all &&
+        typeof all === "object" &&
+        !Array.isArray(all) &&
+        Object.prototype.hasOwnProperty.call(all, workspaceId) &&
+        all[workspaceId] &&
+        typeof all[workspaceId] === "object" &&
+        Object.prototype.hasOwnProperty.call(all[workspaceId], lotId)
+      ) {
+        delete all[workspaceId][lotId];
+        sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+      }
+    }
+    const verify = readPersistedProposalRef(workspaceId, lotId);
+    if (verify.error || verify.ref !== null) {
+      return { ok: false, error: verify.error || "storage_remove_verify_failed" };
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_remove_failed" };
+  }
+}
+
+export function readDecisionMarker(workspaceId, lotId) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) {
+    return { marker: null, error: null };
+  }
+  try {
+    const raw = sessionStorage.getItem(DECISION_MARKER_KEY);
+    if (!raw) return { marker: null, error: null };
+    const all = JSON.parse(raw);
+    if (!all || typeof all !== "object" || Array.isArray(all)) {
+      return { marker: null, error: "corrupt_decision_markers" };
+    }
+    if (!Object.prototype.hasOwnProperty.call(all, workspaceId)) {
+      return { marker: null, error: null };
+    }
+    const wsMap = all[workspaceId];
+    if (!wsMap || typeof wsMap !== "object" || Array.isArray(wsMap)) {
+      return { marker: null, error: "corrupt_decision_markers" };
+    }
+    if (!Object.prototype.hasOwnProperty.call(wsMap, lotId)) {
+      return { marker: null, error: null };
+    }
+    const marker = wsMap[lotId];
+    if (
+      !marker ||
+      typeof marker !== "object" ||
+      !isSafeStorageKey(marker.proposalId) ||
+      !["approve", "reject"].includes(marker.action)
+    ) {
+      return { marker: null, error: "corrupt_decision_marker" };
+    }
+    if (String(marker.workspaceId) !== String(workspaceId) || String(marker.lotId) !== String(lotId)) {
+      return { marker: null, error: "mismatched_decision_marker" };
+    }
+    return { marker: { ...marker }, error: null };
+  } catch (err) {
+    return { marker: null, error: err?.name || err?.message || "storage_read_failed" };
+  }
+}
+
+export function persistDecisionMarker(workspaceId, lotId, proposalId, action) {
+  if (
+    !isSafeStorageKey(workspaceId) ||
+    !isSafeStorageKey(lotId) ||
+    !isSafeStorageKey(proposalId) ||
+    !["approve", "reject"].includes(action)
+  ) {
+    return { ok: false, error: "invalid_marker" };
+  }
+  const marker = {
+    workspaceId,
+    lotId,
+    proposalId,
+    action,
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    const raw = sessionStorage.getItem(DECISION_MARKER_KEY);
+    const all = raw ? JSON.parse(raw) : {};
+    if (!all || typeof all !== "object" || Array.isArray(all)) {
+      return { ok: false, error: "corrupt_decision_markers" };
+    }
+    const wsMap =
+      Object.prototype.hasOwnProperty.call(all, workspaceId) &&
+      all[workspaceId] &&
+      typeof all[workspaceId] === "object" &&
+      !Array.isArray(all[workspaceId])
+        ? all[workspaceId]
+        : {};
+    wsMap[lotId] = marker;
+    all[workspaceId] = wsMap;
+    sessionStorage.setItem(DECISION_MARKER_KEY, JSON.stringify(all));
+    const verify = readDecisionMarker(workspaceId, lotId);
+    if (
+      verify.error ||
+      !verify.marker ||
+      String(verify.marker.proposalId) !== String(proposalId) ||
+      verify.marker.action !== action
+    ) {
+      return { ok: false, error: verify.error || "storage_write_verify_failed" };
+    }
+    return { ok: true, error: null, marker };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_write_failed" };
+  }
+}
+
+export function removeDecisionMarker(workspaceId, lotId, expectedProposalId = null) {
+  if (!isSafeStorageKey(workspaceId) || !isSafeStorageKey(lotId)) {
+    return { ok: false, error: "invalid_key" };
+  }
+  try {
+    const raw = sessionStorage.getItem(DECISION_MARKER_KEY);
+    if (raw) {
+      const all = JSON.parse(raw);
+      if (
+        all &&
+        typeof all === "object" &&
+        !Array.isArray(all) &&
+        Object.prototype.hasOwnProperty.call(all, workspaceId) &&
+        all[workspaceId] &&
+        typeof all[workspaceId] === "object" &&
+        Object.prototype.hasOwnProperty.call(all[workspaceId], lotId)
+      ) {
+        const cur = all[workspaceId][lotId];
+        if (!expectedProposalId || !cur || String(cur.proposalId) === String(expectedProposalId)) {
+          delete all[workspaceId][lotId];
+          sessionStorage.setItem(DECISION_MARKER_KEY, JSON.stringify(all));
+        }
+      }
+    }
+    const verify = readDecisionMarker(workspaceId, lotId);
+    if (verify.error) {
+      return { ok: false, error: verify.error };
+    }
+    if (verify.marker && (!expectedProposalId || String(verify.marker.proposalId) === String(expectedProposalId))) {
+      return { ok: false, error: "storage_remove_verify_failed" };
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.name || err?.message || "storage_remove_failed" };
+  }
+}
+
 export function removePersistedWorkspaceProposals(workspaceId) {
   if (!isSafeStorageKey(workspaceId)) return { ok: false, error: "invalid_key" };
   try {
     const raw = sessionStorage.getItem(PROPOSAL_MAP_KEY);
-    if (!raw) return { ok: true, error: null };
-    const all = JSON.parse(raw);
-    if (all && typeof all === "object" && Object.prototype.hasOwnProperty.call(all, workspaceId)) {
-      delete all[workspaceId];
-      sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+    if (raw) {
+      const all = JSON.parse(raw);
+      if (all && typeof all === "object" && Object.prototype.hasOwnProperty.call(all, workspaceId)) {
+        delete all[workspaceId];
+        sessionStorage.setItem(PROPOSAL_MAP_KEY, JSON.stringify(all));
+      }
+    }
+    const rawMarkers = sessionStorage.getItem(DECISION_MARKER_KEY);
+    if (rawMarkers) {
+      const allM = JSON.parse(rawMarkers);
+      if (allM && typeof allM === "object" && Object.prototype.hasOwnProperty.call(allM, workspaceId)) {
+        delete allM[workspaceId];
+        sessionStorage.setItem(DECISION_MARKER_KEY, JSON.stringify(allM));
+      }
     }
     return { ok: true, error: null };
   } catch (err) {

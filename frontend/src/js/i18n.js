@@ -115,7 +115,9 @@ const EN = {
   reconcileFailed:
     "Could not refresh authoritative proposal status. Decision controls remain disabled until reconciled.",
   decisionUncertainGuidance:
-    "Your previous approval/rejection outcome is still uncertain — the server may still be processing it. Do not repeat it; tap Check Status to verify the final result.",
+    "We couldn't confirm your decision. Please check the status again.",
+  recoveryStorageError:
+    "Browser storage is unavailable. Recovery actions are paused to protect your harvest.",
   refreshStatus: "Check Status",
   ttsStatusMismatchNotice:
     "Server returned a newer proposal status during audio explanation. Reconciling authoritative proposal state…",
@@ -389,7 +391,9 @@ const BN = {
   reconcileFailed:
     "সার্ভার থেকে সর্বশেষ অবস্থা আনা যায়নি। যাচাই সম্পন্ন না হওয়া পর্যন্ত সিদ্ধান্ত বোতাম বন্ধ থাকবে।",
   decisionUncertainGuidance:
-    "আপনার আগের অনুমোদন/প্রত্যাখ্যানের ফলাফল এখনো অনিশ্চিত — সার্ভার এটি প্রক্রিয়া করে থাকতে পারে। আবার চেষ্টা করবেন না; সর্বশেষ অবস্থা জানতে অবস্থা যাচাই করুন চাপুন।",
+    "আপনার সিদ্ধান্ত নিশ্চিত করা যায়নি। অনুগ্রহ করে আবার অবস্থা দেখুন।",
+  recoveryStorageError:
+    "ব্রাউজার স্টোরেজ পাওয়া যাচ্ছে না। আপনার ফসল সুরক্ষিত রাখতে পুনরুদ্ধার কার্যক্রম বন্ধ রাখা হয়েছে।",
   refreshStatus: "অবস্থা যাচাই করুন",
   ttsStatusMismatchNotice:
     "অডিও ব্যাখ্যার সময় সার্ভারে প্রস্তাবের নতুন অবস্থা পাওয়া গেছে। তথ্য মিলিয়ে নেওয়া হচ্ছে…",

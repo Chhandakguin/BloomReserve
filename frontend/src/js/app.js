@@ -118,6 +118,7 @@ const state = {
   proposalNeedsReconcile: false,
   proposalUnresolvedLocked: false,
   decisionUnresolved: false,
+  recoveryStorageUnreadable: false,
   authoritativeTts: null,
   reportedTerminalStatus: null,
   audioPlayingId: null,
@@ -180,6 +181,7 @@ function syncActiveProposalView() {
     state.proposalNeedsReconcile = false;
     state.proposalUnresolvedLocked = false;
     state.decisionUnresolved = false;
+    state.recoveryStorageUnreadable = false;
     state.authoritativeTts = null;
     state.reportedTerminalStatus = null;
     state.ttsNotice = null;
@@ -191,6 +193,7 @@ function syncActiveProposalView() {
   }
 
   state.busy.recovery = recoveryStore.isProposingForLot(wsId, lotId);
+  state.recoveryStorageUnreadable = recoveryStore.isStorageUnreadableForLot(wsId, lotId);
   const ent = recoveryStore.getActiveEntityForLot(wsId, lotId);
   const fallbackLotErr = getLotError(wsId, lotId);
 
@@ -200,6 +203,7 @@ function syncActiveProposalView() {
     state.proposalNeedsReconcile = false;
     state.proposalUnresolvedLocked = false;
     state.decisionUnresolved = false;
+    state.recoveryStorageUnreadable = false;
     state.authoritativeTts = null;
     state.reportedTerminalStatus = null;
     state.ttsNotice = null;
@@ -486,6 +490,29 @@ async function loadWorkspaceData({ targetLotId = null } = {}) {
 
     if (role === "farmer" && state.selectedLotId) {
       const boundLotId = state.selectedLotId;
+      const d = getDict(state.lang);
+      // P3-09: Restore any write-ahead unresolved decision marker BEFORE rendering actionable controls.
+      const markerState = recoveryStore.restoreUnresolvedMarkerForLot(
+        wsId,
+        boundLotId,
+        d.decisionUncertainGuidance
+      );
+      if (markerState.status === "storage_unreadable") {
+        setLotError(wsId, boundLotId, d.recoveryStorageError);
+        syncActiveProposalView();
+        return;
+      }
+      if (markerState.status === "restored") {
+        setLotError(wsId, boundLotId, d.decisionUncertainGuidance);
+        syncActiveProposalView();
+        render();
+        await refreshProposalById(markerState.marker.proposalId, {
+          reason: "startup_marker",
+          expectedLotId: boundLotId,
+          workspaceId: wsId,
+        });
+        return;
+      }
       if (
         recoveryStore.isProposingForLot(wsId, boundLotId) ||
         recoveryStore.hasActiveMutationForLot(wsId, boundLotId)
@@ -1259,13 +1286,22 @@ async function handleProposeRecovery(lotId) {
   // A1/A2: Block recomputation while a decision is in flight OR remains unresolved.
   if (recoveryStore.hasUnresolvedDecisionForLot(wsId, lotId)) return;
 
-  // P3-01/A1: Synchronously increment lot generation & clear previous lot ref before any async call.
+  const d = getDict(state.lang);
+  // P3-01: Remove persisted ref & increment lot generation synchronously before any async call.
   state.selectedLotId = lotId;
   setLotError(wsId, lotId, null);
   clearProposalExpiryTimer();
   invalidateProposalAudio();
   const proposeHandle = recoveryStore.beginPropose(wsId, lotId);
-  if (proposeHandle === null) return;
+  if (!proposeHandle || proposeHandle.ok === false) {
+    if (proposeHandle && proposeHandle.storageError) {
+      setLotError(wsId, lotId, d.recoveryStorageError);
+    } else if (proposeHandle && proposeHandle.blockedByMarker) {
+      setLotError(wsId, lotId, d.decisionUncertainGuidance);
+    }
+    render();
+    return;
+  }
   render();
 
   const isStillViewingLot = () =>
@@ -1331,9 +1367,15 @@ async function handleApproveOrReject(kind, proposalId) {
     return;
   }
 
-  // Phase C: Transition per-proposal entity FSM to "mutating" (independent of navigation).
+  // P3-09: Persist write-ahead decision marker & transition entity FSM to "mutating".
   const started = recoveryStore.beginDecision(wsId, lotId, proposalId, kind);
-  if (!started) return;
+  if (!started || started.ok === false) {
+    if (started && started.storageError) {
+      setLotError(wsId, lotId, d.recoveryStorageError);
+      render();
+    }
+    return;
+  }
   const { mutationSeq } = started;
 
   invalidateProposalAudio();
@@ -1364,7 +1406,7 @@ async function handleApproveOrReject(kind, proposalId) {
       mutationSeq,
       kind,
       updated,
-      { reconcileFailedMsg: d.reconcileFailed }
+      { reconcileFailedMsg: d.decisionUncertainGuidance }
     );
     if (!res.applied) return;
 
@@ -1390,8 +1432,13 @@ async function handleApproveOrReject(kind, proposalId) {
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     // Never silently retry approve/reject; lock the entity and reconcile by original proposalId
     // even if the user navigated to another harvest!
-    const errMsg = err.message || d.reconcileFailed;
-    const res = recoveryStore.completeDecisionAmbiguous(wsId, lotId, proposalId, mutationSeq, errMsg);
+    const res = recoveryStore.completeDecisionAmbiguous(
+      wsId,
+      lotId,
+      proposalId,
+      mutationSeq,
+      d.decisionUncertainGuidance
+    );
     if (!res.applied) return;
     if (isStillViewingLot()) render();
     await refreshProposalById(proposalId, {
