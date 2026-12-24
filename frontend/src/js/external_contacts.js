@@ -33,44 +33,58 @@ export function normalizeWhatsAppPhone(raw) {
  * Validate and construct a frozen-contract `BuyerCreateRequest` payload for an external contact.
  */
 export function buildExternalContactPayload(input) {
+  const fieldErrors = {};
+
   const name = String(input.name || "").trim();
-  if (!name) return { ok: false, errorKey: "contactErrNameRequired", field: "name" };
+  if (!name) fieldErrors.name = "contactErrNameRequired";
 
   const phoneNorm = normalizeWhatsAppPhone(input.phone);
-  if (!phoneNorm.valid) {
-    return { ok: false, errorKey: "contactErrPhoneInvalid", field: "phone" };
-  }
+  if (!phoneNorm.valid) fieldErrors.phone = "contactErrPhoneInvalid";
 
   const flowerType = String(input.flower_type || "").trim();
   if (!["marigold", "rose", "tuberose", "jasmine", "other"].includes(flowerType)) {
-    return { ok: false, errorKey: "contactErrFlowerInvalid", field: "flower_type" };
+    fieldErrors.flower_type = "contactErrFlowerInvalid";
   }
 
   const maxCap = String(input.max_capacity_kg || "").trim();
   if (!isDecimalPositive(maxCap) || !hasMaxDecimals(maxCap, 3)) {
-    return { ok: false, errorKey: "contactErrCapInvalid", field: "max_capacity_kg" };
+    fieldErrors.max_capacity_kg = "contactErrCapInvalid";
   }
 
   const price = String(input.price_per_kg || "").trim();
   if (!isDecimalNonNegative(price) || !hasMaxDecimals(price, 2)) {
-    return { ok: false, errorKey: "contactErrPriceInvalid", field: "price_per_kg" };
+    fieldErrors.price_per_kg = "contactErrPriceInvalid";
   }
 
   const varCost = String(input.variable_cost_per_kg ?? "0.00").trim() || "0.00";
   if (!isDecimalNonNegative(varCost) || !hasMaxDecimals(varCost, 2)) {
-    return { ok: false, errorKey: "contactErrVarCostInvalid", field: "variable_cost_per_kg" };
+    fieldErrors.variable_cost_per_kg = "contactErrVarCostInvalid";
   }
 
   const fixedCost = String(input.fixed_trip_cost ?? "0.00").trim() || "0.00";
   if (!isDecimalNonNegative(fixedCost) || !hasMaxDecimals(fixedCost, 2)) {
-    return { ok: false, errorKey: "contactErrFixedCostInvalid", field: "fixed_trip_cost" };
+    fieldErrors.fixed_trip_cost = "contactErrFixedCostInvalid";
   }
 
   const deadlineIso = localDatetimeToIso(input.deadline_at);
   const expiresIso = localDatetimeToIso(input.expires_at);
   const nowMs = Date.now();
-  if (!deadlineIso || !expiresIso || Date.parse(deadlineIso) <= nowMs || Date.parse(expiresIso) <= nowMs) {
-    return { ok: false, errorKey: "contactErrDatesInvalid", field: "deadline_at" };
+  if (!deadlineIso || Date.parse(deadlineIso) <= nowMs) {
+    fieldErrors.deadline_at = "contactErrDatesInvalid";
+  }
+  if (!expiresIso || Date.parse(expiresIso) <= nowMs) {
+    fieldErrors.expires_at = "contactErrDatesInvalid";
+  }
+
+  const errorEntries = Object.entries(fieldErrors);
+  if (errorEntries.length > 0) {
+    const [firstField, firstErrorKey] = errorEntries[0];
+    return {
+      ok: false,
+      errorKey: firstErrorKey,
+      field: firstField,
+      fieldErrors,
+    };
   }
 
   return {

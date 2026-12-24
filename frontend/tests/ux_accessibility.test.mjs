@@ -190,3 +190,414 @@ test("P3-14 (Complete localization): Zero untranslated EN/BN/HI dictionary keys 
   assert.ok(tErrorKey("bn", invalidPhone.errorKey).includes("১০ সংখ্যার"));
   assert.ok(tErrorKey("hi", invalidPhone.errorKey).includes("10 अंकों"));
 });
+
+function createStorageMock() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(String(k), String(v)),
+    removeItem: (k) => map.delete(String(k)),
+    clear: () => map.clear(),
+  };
+}
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => (String(name).toLowerCase() === "content-type" ? "application/json" : "") },
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  };
+}
+
+async function flush(ticks = 16) {
+  for (let i = 0; i < ticks; i += 1) {
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+let uxBootCounter = 0;
+
+async function bootUxApp({ fetchImpl, initialHash = "#home", lang = "en" }) {
+  const ls = createStorageMock();
+  ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang, onboarded: true, audioEnabled: true }));
+  const ss = createStorageMock();
+  const appListeners = new Map();
+  const windowListeners = new Map();
+  const elementsById = new Map();
+  const focusLog = [];
+  const selectionLog = [];
+  let activeElement = null;
+  let html = "";
+  let currentHash = initialHash;
+  let hashWrites = 0;
+
+  let contactDetailsEl = null;
+  let contactFormEl = null;
+  let contactInputs = {};
+
+  function parseInputAttr(tagName, nameAttr) {
+    const re = new RegExp(`<${tagName}[^>]*name="${nameAttr}"[^>]*>`, "i");
+    const m = html.match(re);
+    if (!m) return null;
+    const tag = m[0];
+    const valMatch = tag.match(/value="([^"]*)"/);
+    return { tag, value: valMatch ? valMatch[1] : "" };
+  }
+
+  function makeFocusableInput(formId, name, type = "text", initialValue = "") {
+    const el = {
+      id: "",
+      name,
+      type,
+      value: initialValue,
+      selectionStart: null,
+      selectionEnd: null,
+      getAttribute: () => null,
+      closest: (sel) => (sel === "form" ? { id: formId, getAttribute: () => null } : null),
+      focus: () => {
+        activeElement = el;
+        focusLog.push(`#${formId} [name="${name}"]`);
+      },
+      setSelectionRange: (s, e) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+        selectionLog.push({ name, start: s, end: e });
+      },
+    };
+    return el;
+  }
+
+  const appEl = {
+    get innerHTML() {
+      return html;
+    },
+    set innerHTML(val) {
+      html = String(val);
+      elementsById.clear();
+      contactDetailsEl = null;
+      contactFormEl = null;
+      contactInputs = {};
+
+      if (html.includes('id="external-contact-details"')) {
+        const dL = [];
+        contactDetailsEl = {
+          open: /<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(html),
+          addEventListener: (t, fn) => {
+            if (t === "toggle") dL.push(fn);
+          },
+          toggleOpen: (isOpen) => {
+            contactDetailsEl.open = Boolean(isOpen);
+            dL.forEach((fn) => fn({ target: contactDetailsEl }));
+          },
+        };
+        elementsById.set("external-contact-details", contactDetailsEl);
+      }
+
+      if (html.includes('id="external-contact-form"')) {
+        const fL = new Map();
+        const fieldSpecs = [
+          ["name", "input", "text"],
+          ["phone", "input", "tel"],
+          ["flower_type", "select", "select-one"],
+          ["max_capacity_kg", "input", "number"],
+          ["price_per_kg", "input", "number"],
+          ["fixed_trip_cost", "input", "number"],
+          ["deadline_at", "input", "datetime-local"],
+          ["expires_at", "input", "datetime-local"],
+        ];
+        for (const [fname, tagName, ftype] of fieldSpecs) {
+          let initialVal = "";
+          if (tagName === "select") {
+            const selMatch = html.match(/<option value="([^"]+)" selected>/);
+            initialVal = selMatch ? selMatch[1] : "marigold";
+          } else {
+            const parsed = parseInputAttr(tagName, fname);
+            initialVal = parsed ? parsed.value : "";
+          }
+          contactInputs[fname] = makeFocusableInput("external-contact-form", fname, ftype, initialVal);
+        }
+        contactFormEl = {
+          id: "external-contact-form",
+          inputs: contactInputs,
+          addEventListener: (t, fn) => {
+            if (!fL.has(t)) fL.set(t, []);
+            fL.get(t).push(fn);
+          },
+          setField: (fname, value) => {
+            if (!contactInputs[fname]) {
+              contactInputs[fname] = makeFocusableInput("external-contact-form", fname, "text", value);
+            }
+            contactInputs[fname].value = value;
+            (fL.get("input") || []).forEach((fn) => fn({ target: contactInputs[fname] }));
+          },
+          submit: () => {
+            (fL.get("submit") || []).forEach((fn) => fn({ preventDefault() {}, currentTarget: contactFormEl }));
+          },
+        };
+        elementsById.set("external-contact-form", contactFormEl);
+      }
+    },
+    contains: (el) => Boolean(el && Object.values(contactInputs).includes(el)),
+    addEventListener(t, fn) {
+      if (!appListeners.has(t)) appListeners.set(t, []);
+      appListeners.get(t).push(fn);
+    },
+    querySelector(sel) {
+      if (sel === "h1") {
+        const m = html.match(/<h1[^>]*>([^<]*)<\/h1>/);
+        if (!m) return null;
+        const h1 = {
+          tagName: "H1",
+          textContent: m[1],
+          attrs: {},
+          setAttribute: (k, v) => {
+            h1.attrs[k] = v;
+          },
+          focus: () => {
+            activeElement = h1;
+            focusLog.push(`h1:${m[1]}`);
+          },
+        };
+        return h1;
+      }
+      const contactSel = sel.match(/^#external-contact-form \[name="([^"]+)"\]$/);
+      if (contactSel && contactInputs[contactSel[1]]) {
+        return contactInputs[contactSel[1]];
+      }
+      return null;
+    },
+    dispatchClick(action, attrs = {}) {
+      const all = { "data-action": action, ...attrs };
+      const btn = { getAttribute: (k) => (k in all ? String(all[k]) : null) };
+      for (const fn of appListeners.get("click") || []) {
+        fn({ target: { closest: (sel) => (sel === "[data-action]" ? btn : null) }, preventDefault() {} });
+      }
+    },
+  };
+
+  globalThis.FormData = class MockFormData {
+    constructor(form) {
+      this._inputs = (form && form.inputs) || {};
+    }
+    get(key) {
+      return Object.prototype.hasOwnProperty.call(this._inputs, key) ? this._inputs[key].value : null;
+    }
+  };
+  globalThis.localStorage = ls;
+  globalThis.sessionStorage = ss;
+  globalThis.fetch = fetchImpl;
+  globalThis.indexedDB = undefined;
+  Object.defineProperty(globalThis, "navigator", {
+    value: { onLine: true },
+    configurable: true,
+    writable: true,
+  });
+  globalThis.document = {
+    documentElement: { lang },
+    get activeElement() {
+      return activeElement;
+    },
+    set activeElement(v) {
+      activeElement = v;
+    },
+    getElementById: (id) => (id === "app" ? appEl : elementsById.get(id) || null),
+    querySelectorAll: () => [],
+  };
+  const loc = {
+    get hash() {
+      return currentHash;
+    },
+    set hash(v) {
+      currentHash = String(v);
+      hashWrites += 1;
+    },
+  };
+  globalThis.window = {
+    indexedDB: undefined,
+    location: loc,
+    scrollTo: () => {},
+    addEventListener: (t, fn) => {
+      if (!windowListeners.has(t)) windowListeners.set(t, []);
+      windowListeners.get(t).push(fn);
+    },
+  };
+
+  uxBootCounter += 1;
+  await import(`../src/js/app.js?p316_ux=${uxBootCounter}`);
+  await flush(16);
+
+  return {
+    appEl,
+    focusLog,
+    selectionLog,
+    getHashWrites: () => hashWrites,
+    resetHashWrites: () => {
+      hashWrites = 0;
+    },
+    setActiveElement: (el) => {
+      activeElement = el;
+    },
+    getContactDetails: () => contactDetailsEl,
+    getContactForm: () => contactFormEl,
+    getContactInput: (name) => contactInputs[name] || null,
+    simulateBrowserHashChange: (newHash) => {
+      currentHash = newHash;
+      for (const fn of windowListeners.get("hashchange") || []) fn();
+    },
+  };
+}
+
+test("P3-16 (Navigation continuity): hashchange / Back-Forward routes through navigate(allowed, { pushHash: false }), avoids recursive hash writes, focuses destination h1, and preserves cursor on same-route rerender", async () => {
+  const wsId = "ws-p316-nav";
+  const env = await bootUxApp({
+    initialHash: "#home",
+    lang: "en",
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/api/sessions/me")) {
+        return jsonResponse({ workspace_id: wsId, role: "farmer", mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+      }
+      return jsonResponse([]);
+    },
+  });
+
+  env.focusLog.length = 0;
+  env.resetHashWrites();
+
+  // Simulate browser Forward / direct hash navigation to #settings
+  env.simulateBrowserHashChange("#settings");
+  assert.equal(env.getHashWrites(), 0, "hashchange must NOT recursively write window.location.hash");
+  assert.equal(env.focusLog.length, 1, "Genuine route change via hashchange must focus destination h1");
+  assert.ok(env.focusLog[0].startsWith("h1:"), `Expected destination h1 focus, got ${env.focusLog[0]}`);
+  assert.equal(document.activeElement.attrs.tabindex, "-1", "Destination h1 receives tabindex=-1 for programmatic focus");
+
+  // Simulate browser Back to #harvests
+  env.focusLog.length = 0;
+  env.simulateBrowserHashChange("#harvests");
+  assert.equal(env.getHashWrites(), 0, "Back hashchange must NOT write window.location.hash");
+  assert.equal(env.focusLog.length, 1);
+  assert.ok(env.focusLog[0].startsWith("h1:"), "Destination h1 focused on #harvests");
+
+  // Same-route rerender (language toggle) preserves focused input and cursor position
+  const nameInput = env.getContactInput("name");
+  assert.ok(nameInput, "Contact name input rendered on #harvests");
+  env.getContactForm().setField("name", "Nadia");
+  nameInput.selectionStart = 3;
+  nameInput.selectionEnd = 3;
+  env.setActiveElement(nameInput);
+  env.focusLog.length = 0;
+  env.selectionLog.length = 0;
+
+  env.appEl.dispatchClick("toggle-lang");
+  assert.equal(
+    env.focusLog[env.focusLog.length - 1],
+    '#external-contact-form [name="name"]',
+    "Same-route rerender preserves focus on active input instead of jumping to h1"
+  );
+  assert.deepEqual(
+    env.selectionLog[env.selectionLog.length - 1],
+    { name: "name", start: 3, end: 3 },
+    "Cursor position preserved across same-route rerender"
+  );
+});
+
+test("P3-16 (Contact form continuity): invalid phone keeps form open, preserves values, renders localized aria-invalid/aria-describedby errors, focuses first invalid input, and clears draft on success or role switch", async () => {
+  const wsId = "ws-p316-contact";
+  let currentRole = "farmer";
+  const createdBuyers = [];
+
+  const env = await bootUxApp({
+    initialHash: "#harvests",
+    lang: "en",
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions/me")) {
+        return jsonResponse({ workspace_id: wsId, role: currentRole, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+      }
+      if (u.endsWith("/api/sessions/demo/role") && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        currentRole = body.role;
+        return jsonResponse({ workspace_id: wsId, role: currentRole, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+      }
+      if (u.endsWith("/api/buyers") && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        createdBuyers.push(body);
+        return jsonResponse({ id: `buyer-${createdBuyers.length}`, ...body, remaining_capacity_kg: body.max_capacity_kg }, 201);
+      }
+      if (u.endsWith("/api/buyers")) {
+        return jsonResponse(createdBuyers.map((b, i) => ({ id: `buyer-${i + 1}`, ...b, remaining_capacity_kg: b.max_capacity_kg })));
+      }
+      return jsonResponse([]);
+    },
+  });
+
+  // 1. Expand contact form, enter name + invalid phone, submit
+  env.getContactDetails().toggleOpen(true);
+  env.getContactForm().setField("name", "Nadia Rose Trader");
+  env.getContactForm().setField("phone", "123");
+  env.focusLog.length = 0;
+
+  env.getContactForm().submit();
+  await flush(6);
+
+  assert.equal(createdBuyers.length, 0, "Invalid contact must NOT send POST /api/buyers");
+  assert.ok(/<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(env.appEl.innerHTML), "Form remains expanded on validation failure");
+  assert.ok(env.appEl.innerHTML.includes('value="Nadia Rose Trader"'), "Entered contact name is preserved");
+  assert.ok(env.appEl.innerHTML.includes('value="123"'), "Entered invalid phone is preserved for editing");
+  assert.match(
+    env.appEl.innerHTML,
+    /<input[^>]*name="phone"[^>]*aria-invalid="true"[^>]*aria-describedby="ext-err-phone"/,
+    "Invalid phone input has aria-invalid and aria-describedby"
+  );
+  assert.match(
+    env.appEl.innerHTML,
+    /<span id="ext-err-phone" role="alert"[^>]*>[^<]*10-digit[^<]*<\/span>/,
+    "Inline EN validation error rendered with matching id"
+  );
+  assert.equal(
+    env.focusLog[env.focusLog.length - 1],
+    '#external-contact-form [name="phone"]',
+    "First invalid input (phone) receives focus after validation failure"
+  );
+
+  // 2. Switch language to HI and BN -> form stays open, values stay, inline error updates cleanly
+  env.appEl.dispatchClick("set-lang", { "data-lang": "hi" });
+  assert.ok(/<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(env.appEl.innerHTML), "Form stays open across HI switch");
+  assert.ok(env.appEl.innerHTML.includes('value="Nadia Rose Trader"'), "Name preserved across HI switch");
+  assert.match(env.appEl.innerHTML, /<span id="ext-err-phone" role="alert"[^>]*>[^<]*10 अंकों[^<]*<\/span>/, "Inline error updates to HI");
+
+  env.appEl.dispatchClick("set-lang", { "data-lang": "bn" });
+  assert.match(env.appEl.innerHTML, /<span id="ext-err-phone" role="alert"[^>]*>[^<]*১০ সংখ্যার[^<]*<\/span>/, "Inline error updates to BN");
+
+  // 3. Fix phone and submit successfully -> POST succeeds and clears contactFormDraft
+  env.getContactForm().setField("phone", "9876543210");
+  env.getContactForm().submit();
+  await flush(16);
+
+  assert.equal(createdBuyers.length, 1, "Valid external contact submitted once");
+  assert.equal(createdBuyers[0].buyer_type, "external_farmer_contact");
+  assert.equal(createdBuyers[0].phone, "+919876543210");
+  assert.ok(!/<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(env.appEl.innerHTML), "Draft collapses & clears after successful submit");
+  assert.ok(!env.appEl.innerHTML.includes('value="Nadia Rose Trader"'), "Old draft values cleared after successful submit");
+  assert.ok(!env.appEl.innerHTML.includes('id="ext-err-phone"'), "Old validation errors cleared after successful submit");
+
+  // 4. Draft also clears on role switch (farmer -> buyer -> farmer)
+  env.getContactDetails().toggleOpen(true);
+  env.getContactForm().setField("name", "Unsaved Draft Trader");
+  env.getContactForm().setField("phone", "45");
+  env.getContactForm().submit();
+  await flush(6);
+  assert.ok(env.appEl.innerHTML.includes('value="Unsaved Draft Trader"'));
+
+  env.appEl.dispatchClick("switch-role", { "data-role": "buyer" });
+  await flush(16);
+  env.appEl.dispatchClick("switch-role", { "data-role": "farmer" });
+  await flush(16);
+  env.simulateBrowserHashChange("#harvests");
+  await flush(6);
+
+  assert.ok(!env.appEl.innerHTML.includes("Unsaved Draft Trader"), "contactFormDraft cleared on role switch");
+  assert.ok(!/<details[^>]*id="external-contact-details"[^>]*\bopen\b/.test(env.appEl.innerHTML), "Draft closed after role switch");
+  assert.ok(!env.appEl.innerHTML.includes('id="ext-err-phone"'), "Validation errors cleared after role switch");
+});

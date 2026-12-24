@@ -98,6 +98,15 @@ function blankHarvestForm() {
   };
 }
 
+function blankContactFormDraft() {
+  return {
+    open: false,
+    values: {},
+    errors: {},
+    summaryErrorKey: null,
+  };
+}
+
 const prefs = loadPrefs();
 const state = {
   route: "welcome",
@@ -127,6 +136,7 @@ const state = {
   orderFormDrafts: {},
   buyerCreateDraft: null,
   buyerEditDrafts: {},
+  contactFormDraft: blankContactFormDraft(),
   voiceResult: null,
   voiceRecording: false,
   voiceSeconds: 0,
@@ -405,6 +415,7 @@ function isOnline() {
 }
 
 let focusHeadingNextRender = false;
+let pendingFocusSelector = null;
 
 function navigate(route, { pushHash = true } = {}) {
   const safeRoute = resolveAllowedRoute(route);
@@ -479,6 +490,7 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   state.orderFormDrafts = {};
   state.buyerCreateDraft = null;
   state.buyerEditDrafts = {};
+  state.contactFormDraft = blankContactFormDraft();
   state.harvests = [];
   state.harvestListSynced = false;
   state.buyers = [];
@@ -487,7 +499,9 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   state.confirmCancelOrderId = null;
   state.errors.voice = null;
   state.errors.harvestForm = null;
+  state.errors.externalContact = null;
   state.notices.harvestForm = null;
+  state.notices.externalContact = null;
   state.notices.localCleanup = null;
   state.busy.voice = false;
   state.busy.harvestSave = false;
@@ -794,8 +808,15 @@ function captureFocusState() {
   }
 }
 
-function restoreFocusState(saved, shouldFocusHeading) {
+function restoreFocusState(saved, shouldFocusHeading, explicitSelector) {
   try {
+    if (explicitSelector && typeof appEl.querySelector === "function") {
+      const explicitTarget = appEl.querySelector(explicitSelector);
+      if (explicitTarget && typeof explicitTarget.focus === "function") {
+        explicitTarget.focus({ preventScroll: true });
+        return;
+      }
+    }
     if (shouldFocusHeading && typeof appEl.querySelector === "function") {
       const h1 = appEl.querySelector("h1");
       if (h1 && typeof h1.focus === "function") {
@@ -843,7 +864,9 @@ function render() {
   syncActiveProposalView();
   const shouldFocusHeading = focusHeadingNextRender;
   focusHeadingNextRender = false;
-  const savedFocus = shouldFocusHeading ? null : captureFocusState();
+  const explicitFocusSelector = pendingFocusSelector;
+  pendingFocusSelector = null;
+  const savedFocus = shouldFocusHeading || explicitFocusSelector ? null : captureFocusState();
   let body = "";
   switch (state.route) {
     case "welcome":
@@ -878,7 +901,7 @@ function render() {
   }
   appEl.innerHTML = renderShell(body);
   bindDynamicInputs();
-  restoreFocusState(savedFocus, shouldFocusHeading);
+  restoreFocusState(savedFocus, shouldFocusHeading, explicitFocusSelector);
 }
 
 function bindDynamicInputs() {
@@ -912,8 +935,28 @@ function bindDynamicInputs() {
   const galleryInput = document.getElementById("inspect-gallery-input");
   if (galleryInput) galleryInput.addEventListener("change", handleInspectFilePick);
 
+  const externalContactDetails = document.getElementById("external-contact-details");
+  if (externalContactDetails) {
+    externalContactDetails.addEventListener("toggle", () => {
+      if (!state.contactFormDraft) state.contactFormDraft = blankContactFormDraft();
+      state.contactFormDraft.open = Boolean(externalContactDetails.open);
+    });
+  }
+
   const externalContactForm = document.getElementById("external-contact-form");
   if (externalContactForm) {
+    const syncExternalContactDraft = (ev) => {
+      const target = ev.target;
+      if (!target || !target.name) return;
+      if (!state.contactFormDraft) state.contactFormDraft = blankContactFormDraft();
+      state.contactFormDraft.open = true;
+      state.contactFormDraft.values[target.name] = target.value;
+      if (state.contactFormDraft.errors && state.contactFormDraft.errors[target.name]) {
+        delete state.contactFormDraft.errors[target.name];
+      }
+    };
+    externalContactForm.addEventListener("input", syncExternalContactDraft);
+    externalContactForm.addEventListener("change", syncExternalContactDraft);
     externalContactForm.addEventListener("submit", handleExternalContactCreate);
   }
 
@@ -1541,32 +1584,57 @@ async function handleExternalContactCreate(ev) {
   if (!state.session || state.session.role !== "farmer") return;
   const d = getDict(state.lang);
   const fd = new FormData(ev.currentTarget);
-  const built = buildExternalContactPayload({
-    name: fd.get("name"),
-    phone: fd.get("phone"),
-    flower_type: fd.get("flower_type"),
-    max_capacity_kg: fd.get("max_capacity_kg"),
-    price_per_kg: fd.get("price_per_kg"),
-    variable_cost_per_kg: fd.get("variable_cost_per_kg") || "0.00",
-    fixed_trip_cost: fd.get("fixed_trip_cost") || "0.00",
-    deadline_at: fd.get("deadline_at"),
-    expires_at: fd.get("expires_at"),
-  });
+  const prevVals = (state.contactFormDraft && state.contactFormDraft.values) || {};
+  const readVal = (key, fallback = "") => {
+    const v = fd.get(key);
+    if (v !== null && v !== undefined) return String(v);
+    if (prevVals[key] !== undefined && prevVals[key] !== null) return String(prevVals[key]);
+    return fallback;
+  };
+  const rawValues = {
+    name: readVal("name"),
+    phone: readVal("phone"),
+    flower_type: readVal("flower_type", "marigold"),
+    max_capacity_kg: readVal("max_capacity_kg"),
+    price_per_kg: readVal("price_per_kg"),
+    variable_cost_per_kg: readVal("variable_cost_per_kg", "0.00") || "0.00",
+    fixed_trip_cost: readVal("fixed_trip_cost", "0.00") || "0.00",
+    deadline_at: readVal("deadline_at"),
+    expires_at: readVal("expires_at"),
+  };
+
+  const built = buildExternalContactPayload(rawValues);
   if (!built.ok) {
+    state.contactFormDraft = {
+      open: true,
+      values: { ...rawValues },
+      errors: built.fieldErrors || { [built.field]: built.errorKey },
+      summaryErrorKey: built.errorKey,
+    };
     state.errors.externalContact = tErrorKey(state.lang, built.errorKey);
     state.notices.externalContact = null;
+    pendingFocusSelector = built.field ? `#external-contact-form [name="${built.field}"]` : null;
     render();
     return;
   }
+
+  state.contactFormDraft = {
+    open: true,
+    values: { ...rawValues },
+    errors: {},
+    summaryErrorKey: null,
+  };
   state.busy.externalContact = true;
   state.errors.externalContact = null;
   state.notices.externalContact = null;
   render();
   try {
     await api.createBuyer(built.payload);
+    state.contactFormDraft = blankContactFormDraft();
     state.notices.externalContact = d.externalContactSaved;
     await loadWorkspaceData();
   } catch (err) {
+    state.contactFormDraft.open = true;
     state.errors.externalContact = err.message || "Could not save local buyer contact.";
   } finally {
     state.busy.externalContact = false;
@@ -2406,13 +2474,11 @@ appEl.addEventListener("change", (ev) => {
 
 window.addEventListener("hashchange", () => {
   const h = window.location.hash.replace(/^#/, "");
-  const allowed = resolveAllowedRoute(h);
-  if (ROUTES.has(h) && allowed !== state.route) {
-    if (state.route === "voice" && allowed !== "voice") {
-      cancelActiveRecorder();
-    }
-    state.route = allowed;
-    render();
+  const requested = h === "" ? (state.session ? "home" : "welcome") : h;
+  if (!ROUTES.has(requested)) return;
+  const allowed = resolveAllowedRoute(requested);
+  if (allowed !== state.route) {
+    navigate(allowed, { pushHash: false });
     if (
       allowed === "audit" &&
       state.activeProposal &&
