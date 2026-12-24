@@ -16,8 +16,9 @@ Covers:
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import io
@@ -67,11 +68,12 @@ from app.services.transactions import (
     update_buyer_record,
 )
 
+_ISOLATED_SCHEMA_RE = re.compile(r"^br_[a-z0-9_]{4,50}$")
 ISOLATED_PG_SCHEMA = (
     os.environ.get("POSTGRES_TEST_SCHEMA", "").strip()
     or f"br_phase2_pg_{uuid.uuid4().hex[:10]}"
 )
-assert re.fullmatch(r"br_[a-z0-9_]{4,50}", ISOLATED_PG_SCHEMA), (
+assert _ISOLATED_SCHEMA_RE.fullmatch(ISOLATED_PG_SCHEMA), (
     f"Refusing to run against non-isolated schema: {ISOLATED_PG_SCHEMA!r}"
 )
 EXPECTED_TABLES = {
@@ -81,6 +83,109 @@ EXPECTED_TABLES = {
     "orders",
     "recovery_proposals",
 }
+
+
+class SchemaOwnershipError(RuntimeError):
+    """Raised when exclusive creation or validation of an isolated PG test schema fails."""
+
+
+def _default_pg_init_db(engine: Engine, schema_name: str) -> None:
+    init_db(engine, schema=schema_name)
+
+
+@contextmanager
+def exclusive_postgres_test_schema(
+    engine: Engine,
+    schema_name: str,
+    *,
+    init_fn: Callable[[Engine, str], None] = _default_pg_init_db,
+) -> Generator[Engine, None, None]:
+    """Create an isolated PostgreSQL test schema exclusively and drop ONLY if created by this run.
+
+    Ownership invariants (PG-01):
+    1. Rejects any schema name outside `^br_[a-z0-9_]{4,50}$` before touching the database.
+    2. Executes `CREATE SCHEMA "<schema>"` WITHOUT `IF NOT EXISTS` so pre-existing schemas
+       abort immediately with `SchemaOwnershipError` and are never dropped.
+    3. Enables `DROP SCHEMA ... CASCADE` in `finally` ONLY after `CREATE SCHEMA` commits
+       successfully in this run (`created_by_run = True`).
+    4. If `init_fn` or test execution fails after exclusive creation, cleans up the newly
+       created schema and re-raises.
+    """
+    if not isinstance(schema_name, str) or not _ISOLATED_SCHEMA_RE.fullmatch(schema_name):
+        raise SchemaOwnershipError(
+            f"Refusing to operate on non-isolated schema name: {schema_name!r}"
+        )
+
+    created_by_run = False
+    try:
+        with engine.connect() as conn:
+            public_before = list(
+                conn.execute(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname = 'public' ORDER BY tablename"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        # Exclusive creation: NO `IF NOT EXISTS`. Any pre-existing schema fails here.
+        try:
+            with engine.connect() as create_conn:
+                create_conn.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+                create_conn.commit()
+            created_by_run = True
+        except DBAPIError as exc:
+            raise SchemaOwnershipError(
+                f"Exclusive creation of isolated schema {schema_name!r} failed "
+                f"(schema may already exist): {type(exc).__name__}"
+            ) from exc
+
+        init_fn(engine, schema_name)
+
+        with engine.connect() as conn:
+            public_after = list(
+                conn.execute(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname = 'public' ORDER BY tablename"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert public_before == public_after, "public schema must remain untouched"
+
+        yield engine
+
+        with engine.connect() as conn:
+            public_end = list(
+                conn.execute(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname = 'public' ORDER BY tablename"
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert public_before == public_end, "public schema must remain untouched"
+    finally:
+        if created_by_run:
+            with engine.connect() as cleanup_conn:
+                cleanup_conn.execute(
+                    text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE')
+                )
+                cleanup_conn.commit()
+                remaining = cleanup_conn.execute(
+                    text(
+                        "SELECT schema_name FROM information_schema.schemata "
+                        "WHERE schema_name = :schema"
+                    ),
+                    {"schema": schema_name},
+                ).scalar_one_or_none()
+                assert remaining is None, f"Failed to drop isolated schema {schema_name}"
 
 
 def _resolve_postgres_url() -> str | None:
@@ -145,72 +250,18 @@ def pg_engine() -> Generator[Engine, None, None]:
     )
     try:
         try:
-            with engine.connect() as conn:
-                public_before = list(
-                    conn.execute(
-                        text(
-                            "SELECT tablename FROM pg_tables "
-                            "WHERE schemaname = 'public' ORDER BY tablename"
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
+            with exclusive_postgres_test_schema(engine, ISOLATED_PG_SCHEMA) as ready_engine:
+                yield ready_engine
         except OperationalError as exc:
             pytest.fail(
                 f"PostgreSQL connection unreachable ({type(exc).__name__}); "
                 "ensure network access is available.",
                 pytrace=False,
             )
-
-        init_db(engine, schema=ISOLATED_PG_SCHEMA)
-
-        with engine.connect() as conn:
-            public_after = list(
-                conn.execute(
-                    text(
-                        "SELECT tablename FROM pg_tables "
-                        "WHERE schemaname = 'public' ORDER BY tablename"
-                    )
-                )
-                .scalars()
-                .all()
-            )
-        assert public_before == public_after, "public schema must remain untouched"
-
-        yield engine
-
-        # Final check that public schema remained untouched across the entire module
-        with engine.connect() as conn:
-            public_end = list(
-                conn.execute(
-                    text(
-                        "SELECT tablename FROM pg_tables "
-                        "WHERE schemaname = 'public' ORDER BY tablename"
-                    )
-                )
-                .scalars()
-                .all()
-            )
-        assert public_before == public_end, "public schema must remain untouched"
+        except SchemaOwnershipError as exc:
+            pytest.fail(str(exc), pytrace=False)
     finally:
-        # Clean up ONLY the newly created isolated test schema, never public or unrelated schemas.
-        try:
-            with engine.connect() as cleanup_conn:
-                cleanup_conn.execute(
-                    text(f'DROP SCHEMA IF EXISTS "{ISOLATED_PG_SCHEMA}" CASCADE')
-                )
-                cleanup_conn.commit()
-                remaining = cleanup_conn.execute(
-                    text(
-                        "SELECT schema_name FROM information_schema.schemata "
-                        "WHERE schema_name = :schema"
-                    ),
-                    {"schema": ISOLATED_PG_SCHEMA},
-                ).scalar_one_or_none()
-                assert remaining is None, f"Failed to drop isolated schema {ISOLATED_PG_SCHEMA}"
-        finally:
-            engine.dispose()
+        engine.dispose()
 
 
 @pytest.fixture(scope="module")
