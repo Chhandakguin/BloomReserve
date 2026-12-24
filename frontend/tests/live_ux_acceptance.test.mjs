@@ -370,3 +370,117 @@ test("Policy wording & simplified recovery summary: EN/BN/HI match Buyer-mode ca
   const auditHtml = renderExplainability(farmerState);
   assert.ok(auditHtml.includes("DETAILED_BACKEND_MATH_EXPLANATION"), "View Explanation & Details retains full backend explanation");
 });
+
+test("Codex Blocker 1: cancel-order requires exact match with pending confirmCancelOrderId and rejects missing/mismatched/aborted confirmations with 0 POSTs", async () => {
+  const wsId = "ws-cancel-bind";
+  let role = "farmer";
+  const cancelPosts = [];
+  const lot = { id: "lot-cb-1", workspace_id: wsId, flower_type: "marigold", total_kg: "60.000", available_kg: "20.000", confirmed_sold_kg: "40.000", pending_external_offer_kg: "0.000", district: "Panskura", storage_condition: "shaded", version: 2 };
+  const buyer = { id: "buyer-cb-1", workspace_id: wsId, name: "Ranaghat Hub", buyer_type: "standing_platform", flower_type: "marigold", price_per_kg: "48.00", remaining_capacity_kg: "20.000", is_active: true, version: 2 };
+  const orderA = { id: "ord-bind-A", workspace_id: wsId, harvest_lot_id: lot.id, buyer_id: buyer.id, quantity_kg: "20.000", unit_price: "48.00", expected_net_inr: "900.00", status: "platform_verified_confirmed", created_at: "2026-12-24T10:00:00Z" };
+  const orderB = { id: "ord-bind-B", workspace_id: wsId, harvest_lot_id: lot.id, buyer_id: buyer.id, quantity_kg: "20.000", unit_price: "48.00", expected_net_inr: "900.00", status: "platform_verified_confirmed", created_at: "2026-12-24T10:05:00Z" };
+
+  const ls = createStorageMock();
+  ls.setItem("bloomreserve_prefs_v1", JSON.stringify({ lang: "en", onboarded: true, audioEnabled: true }));
+  const ss = createStorageMock();
+  const appListeners = new Map();
+  let html = "";
+  const appEl = {
+    get innerHTML() { return html; },
+    set innerHTML(v) { html = String(v); },
+    addEventListener(t, fn) { if (!appListeners.has(t)) appListeners.set(t, []); appListeners.get(t).push(fn); },
+    querySelector: () => null,
+    dispatchClick(action, attrs = {}) {
+      const all = { "data-action": action, ...attrs };
+      const btn = { getAttribute: (k) => (k in all ? String(all[k]) : null) };
+      for (const fn of appListeners.get("click") || []) {
+        fn({ target: { closest: (sel) => (sel === "[data-action]" ? btn : null) }, preventDefault() {} });
+      }
+    },
+  };
+
+  globalThis.localStorage = ls;
+  globalThis.sessionStorage = ss;
+  globalThis.indexedDB = undefined;
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true, writable: true });
+  globalThis.document = { documentElement: { lang: "en" }, getElementById: (id) => (id === "app" ? appEl : null), querySelectorAll: () => [] };
+  globalThis.window = { indexedDB: undefined, location: { hash: "#harvests" }, scrollTo: () => {}, addEventListener: () => {} };
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith("/api/sessions/me")) return jsonResponse({ workspace_id: wsId, role, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+    if (u.endsWith("/api/sessions/demo/switch-role") && init.method === "POST") {
+      role = JSON.parse(init.body).role;
+      return jsonResponse({ workspace_id: wsId, role, mode: "demo", expires_at: "2026-12-26T00:00:00Z" });
+    }
+    if (u.endsWith("/api/harvests")) return jsonResponse([lot]);
+    if (u.endsWith("/api/buyers")) return jsonResponse([buyer]);
+    if (u.endsWith("/api/orders")) return jsonResponse([orderA, orderB]);
+    if (u.includes("/cancel") && init.method === "POST") {
+      const m = u.match(/\/api\/orders\/([^/]+)\/cancel/);
+      cancelPosts.push(m ? m[1] : u);
+      if (m && m[1] === orderA.id) orderA.status = "cancelled";
+      return jsonResponse({ order: { id: m ? m[1] : "", status: "cancelled" }, harvest_lot: lot, recovery_proposal_id: "prop-cb", recovery_proposal: null });
+    }
+    return jsonResponse([]);
+  };
+
+  await import("../src/js/app.js?order_bind_fix=1");
+  await flush(16);
+
+  // Switch from Farmer to Buyer on Orders tab
+  appEl.dispatchClick("ho-tab", { "data-tab": "orders" });
+  appEl.dispatchClick("switch-to-buyer-orders", { "data-order-id": orderA.id });
+  await flush(16);
+  assert.equal(role, "buyer");
+
+  // 1. Dispatch cancel-order without any prompt -> 0 POSTs
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderA.id });
+  await flush(8);
+  assert.equal(cancelPosts.length, 0, "Missing confirmation must send 0 POSTs");
+
+  // 2. Prompt for A, then dispatch cancel-order for B -> 0 POSTs
+  appEl.dispatchClick("cancel-order-prompt", { "data-order-id": orderA.id });
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderB.id });
+  await flush(8);
+  assert.equal(cancelPosts.length, 0, "Mismatched confirmation order ID must send 0 POSTs");
+
+  // 3. Abort confirmation for A, then dispatch cancel-order for A -> 0 POSTs
+  appEl.dispatchClick("cancel-order-abort");
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderA.id });
+  await flush(8);
+  assert.equal(cancelPosts.length, 0, "Aborted confirmation must send 0 POSTs");
+
+  // 4. Fresh prompt for A, then cancel-order for A -> exactly 1 POST for A, consumed immediately
+  appEl.dispatchClick("cancel-order-prompt", { "data-order-id": orderA.id });
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderA.id });
+  appEl.dispatchClick("cancel-order", { "data-order-id": orderA.id });
+  await flush(16);
+  assert.deepEqual(cancelPosts, [orderA.id], "Exact confirmation sends exactly 1 POST for A and consumes confirmation");
+});
+
+test("Codex Blocker 2: Mixed rejection reasons are order-invariant and non-generalizing, and trip-cost break-even preserves equality across EN/BN/HI", () => {
+  const prop = { id: "prop-mix", status: "no_feasible_recovery" };
+  const evalA = { buyer_id: "bA", buyer_name: "Marigold Buyer", disposition: "rejected_ineligible", rejection_reasons: ["flower_type_mismatch"] };
+  const evalB = { buyer_id: "bB", buyer_name: "Rose Buyer", disposition: "rejected_ineligible", rejection_reasons: ["no_remaining_capacity"] };
+
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    const sumAB = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalA, evalB] }, d);
+    const sumBA = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalB, evalA] }, d);
+    assert.equal(sumAB, sumBA, `${lang}: reversing buyer_evaluations must not change summary`);
+    assert.ok(!sumAB.includes(d.infeasibleReasons.flower_type_mismatch), `${lang}: must NOT generalize flower_type_mismatch to all buyers`);
+    assert.ok(sumAB.includes(d.infeasibleItemReasons.flower_type_mismatch), `${lang}: lists flower_type_mismatch reason without generalizing`);
+    assert.ok(sumAB.includes(d.infeasibleItemReasons.no_remaining_capacity), `${lang}: lists capacity reason without generalizing`);
+  }
+  assert.ok(buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalA, evalB] }, getDict("en")).startsWith("No eligible alternative was found."));
+
+  // Break-even trip cost (₹10 gain vs ₹10 trip cost -> fixed_trip_cost_exceeds_gain) preserves equality ("same as or less")
+  const evalTrip = { buyer_id: "bT", buyer_name: "BreakEven Buyer", disposition: "rejected_ineligible", rejection_reasons: ["fixed_trip_cost_exceeds_gain"] };
+  const enTrip = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalTrip] }, getDict("en"));
+  const bnTrip = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalTrip] }, getDict("bn"));
+  const hiTrip = buildSimpleInfeasibleSummary(prop, { buyer_evaluations: [evalTrip] }, getDict("hi"));
+
+  assert.ok(enTrip.includes("After transport costs, this offer would earn the same as or less than your fallback."), "EN trip-cost preserves equality");
+  assert.ok(bnTrip.includes("সমান বা তার কম"), "BN trip-cost preserves equality");
+  assert.ok(hiTrip.includes("बराबर या उससे कम"), "HI trip-cost preserves equality");
+});

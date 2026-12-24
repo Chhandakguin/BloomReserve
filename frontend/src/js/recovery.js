@@ -146,21 +146,58 @@ export function buildSimpleInfeasibleSummary(proposal, trace, dict) {
       : proposal.trace && Array.isArray(proposal.trace.buyer_evaluations)
         ? proposal.trace.buyer_evaluations
         : [];
-  const reasonMap = dict.infeasibleReasons || {};
-  const counts = new Map();
-  for (const ev of evals) {
-    if (!ev || ev.disposition !== "rejected_ineligible" || !Array.isArray(ev.rejection_reasons)) continue;
+  const validEvals = evals.filter((ev) => ev && typeof ev === "object");
+  if (validEvals.length === 0) return null;
+
+  const sharedMap = dict.infeasibleReasons || {};
+  const itemMap = dict.infeasibleItemReasons || sharedMap;
+  const canonicalKeys = Object.keys(itemMap);
+
+  const perBuyerReasons = [];
+  const distinctReasonSet = new Set();
+  let allRejected = true;
+
+  for (const ev of validEvals) {
+    if (ev.disposition !== "rejected_ineligible" || !Array.isArray(ev.rejection_reasons)) {
+      allRejected = false;
+      perBuyerReasons.push(new Set());
+      continue;
+    }
+    const rSet = new Set();
     for (const r of ev.rejection_reasons) {
-      if (typeof r === "string" && Object.prototype.hasOwnProperty.call(reasonMap, r)) {
-        counts.set(r, (counts.get(r) || 0) + 1);
+      if (typeof r === "string" && Object.prototype.hasOwnProperty.call(itemMap, r)) {
+        rSet.add(r);
+        distinctReasonSet.add(r);
       }
     }
+    perBuyerReasons.push(rSet);
   }
-  if (counts.size === 0) {
+
+  if (distinctReasonSet.size === 0) {
     return null;
   }
-  const topReason = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0][0];
-  return dict.infeasibleSummaryBecause(reasonMap[topReason]);
+
+  // Canonical order guarantees reversing buyer evaluation rows never changes the summary.
+  const orderedDistinct = canonicalKeys.filter((k) => distinctReasonSet.has(k));
+
+  // Use a single shared explanation ONLY when all evaluated buyers are rejected_ineligible
+  // and share the exact same single reason.
+  if (
+    allRejected &&
+    orderedDistinct.length === 1 &&
+    perBuyerReasons.every((rSet) => rSet.has(orderedDistinct[0]))
+  ) {
+    const onlyReason = orderedDistinct[0];
+    if (onlyReason === "fixed_trip_cost_exceeds_gain" && dict.infeasibleTripCostSummary) {
+      return dict.infeasibleTripCostSummary;
+    }
+    if (Object.prototype.hasOwnProperty.call(sharedMap, onlyReason)) {
+      return dict.infeasibleSummaryBecause(sharedMap[onlyReason]);
+    }
+  }
+
+  const labels = orderedDistinct.map((k) => itemMap[k]).filter(Boolean);
+  return dict.infeasibleMixedSummary(labels.join("; "));
 }
 
 // A terminal TTS result is evidence of status, not a replacement financial snapshot.

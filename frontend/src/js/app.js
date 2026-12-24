@@ -435,7 +435,10 @@ function navigate(route, { pushHash = true } = {}) {
     window.location.hash = `#${safeRoute}`;
   }
   if (!state.reportedTerminalStatus) state.ttsNotice = null;
-  if (routeChanged) focusHeadingNextRender = true;
+  if (routeChanged) {
+    state.confirmCancelOrderId = null;
+    focusHeadingNextRender = true;
+  }
   render();
   window.scrollTo({ top: 0, behavior: "auto" });
 }
@@ -1902,6 +1905,10 @@ function isOrderCancellableBySession(orderId) {
 
 async function handleCancelOrder(orderId) {
   if (state.busy.order || !orderId) return;
+  // Require an exact match with the currently pending confirmation before any POST.
+  if (!state.confirmCancelOrderId || String(state.confirmCancelOrderId) !== String(orderId)) {
+    return;
+  }
   const d = getDict(state.lang);
   if (!isOrderCancellableBySession(orderId)) {
     state.confirmCancelOrderId = null;
@@ -1910,6 +1917,8 @@ async function handleCancelOrder(orderId) {
     render();
     return;
   }
+  // Consume confirmation immediately before sending the cancellation POST.
+  state.confirmCancelOrderId = null;
   state.busy.order = true;
   state.errors.buyer = null;
   state.errors.orders = null;
@@ -1917,7 +1926,6 @@ async function handleCancelOrder(orderId) {
   render();
   try {
     const res = await api.cancelOrder(orderId);
-    state.confirmCancelOrderId = null;
     const wsId = state.session && state.session.workspace_id;
     const cancelledLotId = res.harvest_lot && res.harvest_lot.id ? res.harvest_lot.id : null;
     const cancelledPlan = matchesRequestedProposal(res.recovery_proposal, cancelledLotId, res.recovery_proposal_id)
