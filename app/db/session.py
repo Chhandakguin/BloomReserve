@@ -1,12 +1,17 @@
 """Database engine, session factory, and schema initialization.
 
 Supports both SQLite (local development and pytest) and PostgreSQL (Supabase deploy).
-Enforces `PRAGMA foreign_keys = ON` on every SQLite connection.
+- SQLite: Enforces `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 10000`, and `WAL` mode.
+- PostgreSQL: Disables `psycopg` v3 automatic server-side prepared statements for Supabase
+  pooler compatibility, supports optional isolated `search_path` schemas, and enforces
+  Row-Level Security (`ENABLE ROW LEVEL SECURITY`) + Data API role (`PUBLIC`, `anon`,
+  `authenticated`) privilege revocation on all application tables.
 """
 
 from __future__ import annotations
 
 from collections.abc import Generator
+import re
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event, text
@@ -15,6 +20,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.config import get_settings, normalize_database_url
 from app.db.base import Base
+
+_PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SUPABASE_RESTRICTED_ROLES = ("anon", "authenticated")
 
 
 def _is_sqlite_url(database_url: str) -> bool:
@@ -25,10 +33,37 @@ def _is_sqlite_memory_url(database_url: str) -> bool:
     return database_url in {"sqlite://", "sqlite:///:memory:"} or ":memory:" in database_url
 
 
-def create_db_engine(database_url: str | None = None, *, echo: bool | None = None) -> Engine:
+def _validate_pg_identifier(identifier: str, label: str = "schema") -> str:
+    cleaned = identifier.strip()
+    if not _PG_IDENTIFIER_RE.fullmatch(cleaned):
+        raise ValueError(f"Invalid PostgreSQL {label} identifier: {identifier!r}")
+    return cleaned
+
+
+def create_db_engine(
+    database_url: str | None = None,
+    *,
+    echo: bool | None = None,
+    schema: str | None = None,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+) -> Engine:
     """Create a SQLAlchemy Engine configured for SQLite or PostgreSQL."""
     settings = get_settings()
-    url = normalize_database_url(database_url) if database_url else settings.normalized_database_url
+    url = (
+        normalize_database_url(database_url)
+        if database_url
+        else settings.normalized_database_url
+    )
+    target_schema = (
+        _validate_pg_identifier(schema)
+        if schema is not None
+        else (
+            _validate_pg_identifier(settings.db_schema)
+            if settings.db_schema
+            else None
+        )
+    )
 
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}
@@ -39,8 +74,16 @@ def create_db_engine(database_url: str | None = None, *, echo: bool | None = Non
             engine_kwargs["poolclass"] = StaticPool
     else:
         engine_kwargs["pool_pre_ping"] = True
+        # Disable psycopg v3 auto-prepared statements so both Session (:5432) and
+        # Transaction (:6543) Supabase poolers work without DuplicatePreparedStatement errors.
+        engine_kwargs["connect_args"] = {"prepare_threshold": None}
+        if pool_size is not None:
+            engine_kwargs["pool_size"] = pool_size
+        if max_overflow is not None:
+            engine_kwargs["max_overflow"] = max_overflow
 
     engine = create_engine(url, **engine_kwargs)
+    setattr(engine, "_bloomreserve_schema", target_schema)
 
     if _is_sqlite_url(url):
         is_memory = _is_sqlite_memory_url(url)
@@ -56,6 +99,20 @@ def create_db_engine(database_url: str | None = None, *, echo: bool | None = Non
             finally:
                 cursor.close()
 
+    elif target_schema is not None:
+
+        @event.listens_for(engine, "connect")
+        def _set_postgres_search_path(
+            dbapi_connection: Any, _connection_record: Any
+        ) -> None:
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute(f'SET search_path TO "{target_schema}"')
+            finally:
+                cursor.close()
+            # Commit immediately so subsequent session.rollback() preserves session search_path.
+            dbapi_connection.commit()
+
     return engine
 
 
@@ -69,12 +126,65 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     )
 
 
-def init_db(engine: Engine) -> None:
-    """Create all schema tables and constraints if they do not exist."""
+def init_db(engine: Engine, *, schema: str | None = None) -> None:
+    """Create all schema tables/constraints and harden PostgreSQL RLS & privileges."""
     # Import models to ensure all tables are registered on Base.metadata.
     import app.db.models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
+    if engine.dialect.name != "postgresql":
+        Base.metadata.create_all(bind=engine)
+        return
+
+    configured_schema = schema or getattr(engine, "_bloomreserve_schema", None)
+    target_schema = (
+        _validate_pg_identifier(configured_schema)
+        if configured_schema is not None
+        else None
+    )
+
+    with engine.begin() as conn:
+        existing_restricted_roles = set(
+            conn.execute(
+                text(
+                    "SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated')"
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        if target_schema is not None:
+            conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{target_schema}"'))
+            conn.execute(text(f'SET LOCAL search_path TO "{target_schema}"'))
+            conn.execute(text(f'REVOKE ALL ON SCHEMA "{target_schema}" FROM PUBLIC'))
+            for role_name in _SUPABASE_RESTRICTED_ROLES:
+                if role_name in existing_restricted_roles:
+                    conn.execute(
+                        text(
+                            f'REVOKE ALL ON SCHEMA "{target_schema}" FROM "{role_name}"'
+                        )
+                    )
+
+        Base.metadata.create_all(bind=conn)
+
+        active_schema_raw = target_schema or str(
+            conn.execute(text("SELECT current_schema()")).scalar_one()
+        )
+        active_schema = _validate_pg_identifier(active_schema_raw)
+
+        # Harden every application table on PostgreSQL / Supabase:
+        # 1) Enable Row-Level Security (default-deny with zero permissive Data API policies).
+        # 2) Revoke table privileges auto-granted by Supabase default ACLs to PUBLIC/anon/authenticated.
+        for table in Base.metadata.sorted_tables:
+            tbl_name = _validate_pg_identifier(table.name, label="table")
+            qualified = f'"{active_schema}"."{tbl_name}"'
+            conn.execute(text(f"ALTER TABLE {qualified} ENABLE ROW LEVEL SECURITY"))
+            conn.execute(text(f"REVOKE ALL ON TABLE {qualified} FROM PUBLIC"))
+            for role_name in _SUPABASE_RESTRICTED_ROLES:
+                if role_name in existing_restricted_roles:
+                    conn.execute(
+                        text(f'REVOKE ALL ON TABLE {qualified} FROM "{role_name}"')
+                    )
 
 
 def check_db_connection(engine: Engine) -> bool:

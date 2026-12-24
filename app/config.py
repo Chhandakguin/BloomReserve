@@ -58,6 +58,10 @@ class Settings(BaseSettings):
         default="sqlite:///./bloomreserve.db",
         description="SQLAlchemy database connection URL (SQLite or PostgreSQL).",
     )
+    db_schema: str | None = Field(
+        default=None,
+        description="Optional PostgreSQL target schema name for search_path isolation.",
+    )
     db_echo: bool = False
 
     # Phase 1.2 signed session configuration

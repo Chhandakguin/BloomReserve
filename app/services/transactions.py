@@ -333,7 +333,10 @@ def create_harvest_lot_idempotent(
             select(HarvestLot).where(HarvestLot.client_request_id == client_request_id)
         ).first()
         if existing is not None:
-            return _validate_existing_lot(existing)
+            result = _validate_existing_lot(existing)
+            db.commit()
+            return result
+        db.rollback()
         raise
 
 
