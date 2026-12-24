@@ -3,15 +3,31 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_database_url(database_url: str) -> str:
+    """Normalize PostgreSQL URLs to use the declared `psycopg` (v3) driver.
+
+    - `postgres://...` -> `postgresql+psycopg://...`
+    - `postgresql://...` -> `postgresql+psycopg://...`
+    - Explicit driver URLs (e.g. `postgresql+psycopg://...`, `postgresql+asyncpg://...`)
+      and SQLite URLs are returned unchanged.
+    """
+    url = database_url.strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
 
 
 class Settings(BaseSettings):
     """Runtime settings for BloomReserve.
 
     Values are read from environment variables and optionally a local `.env` file.
-    Secrets must never be committed to version control.
+    Secrets are typed as `SecretStr` and must never be committed to version control.
     """
 
     model_config = SettingsConfigDict(
@@ -34,19 +50,16 @@ class Settings(BaseSettings):
     db_echo: bool = False
 
     # Future phase placeholders (unused in Phase 1.1; kept optional so local dev/tests run cleanly).
-    session_secret_key: str = ""
-    groq_api_key: str = ""
-    gnani_api_key: str = ""
+    session_secret_key: SecretStr = SecretStr("")
+    groq_api_key: SecretStr = SecretStr("")
+    gnani_api_key: SecretStr = SecretStr("")
     gnani_api_url: str = ""
     open_meteo_base_url: str = "https://api.open-meteo.com/v1/forecast"
 
     @property
     def normalized_database_url(self) -> str:
-        """Normalize legacy `postgres://` URLs to SQLAlchemy's `postgresql://` scheme."""
-        url = self.database_url.strip()
-        if url.startswith("postgres://"):
-            return "postgresql://" + url[len("postgres://") :]
-        return url
+        """Return the normalized SQLAlchemy database URL."""
+        return normalize_database_url(self.database_url)
 
 
 @lru_cache

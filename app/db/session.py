@@ -13,7 +13,7 @@ from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import get_settings
+from app.config import get_settings, normalize_database_url
 from app.db.base import Base
 
 
@@ -28,9 +28,7 @@ def _is_sqlite_memory_url(database_url: str) -> bool:
 def create_db_engine(database_url: str | None = None, *, echo: bool | None = None) -> Engine:
     """Create a SQLAlchemy Engine configured for SQLite or PostgreSQL."""
     settings = get_settings()
-    url = database_url or settings.normalized_database_url
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://") :]
+    url = normalize_database_url(database_url) if database_url else settings.normalized_database_url
 
     sql_echo = settings.db_echo if echo is None else echo
     engine_kwargs: dict[str, Any] = {"echo": sql_echo, "future": True}

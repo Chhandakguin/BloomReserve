@@ -1,21 +1,24 @@
 """Tests for locked schema initialization, SQLite/PostgreSQL compatibility,
-foreign keys, and inventory/domain invariants.
+composite workspace-scoped foreign keys, decimal precision, cascade safety,
+and domain invariants.
 """
 
 from __future__ import annotations
 
+import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from sqlalchemy import Engine, inspect, text
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateTable
 
-from app.config import Settings
+from app.config import Settings, normalize_database_url
 from app.db.base import Base
 from app.db.models import (
     Buyer,
@@ -34,13 +37,16 @@ from app.db.models import (
     Workspace,
     WorkspaceMode,
 )
+from app.db.session import create_db_engine, init_db
 
 
 def _future(hours: int = 6) -> datetime:
     return datetime.now(timezone.utc) + timedelta(hours=hours)
 
 
-def _create_workspace(session: Session, mode: str = WorkspaceMode.DEMO_ISOLATED.value) -> Workspace:
+def _create_workspace(
+    session: Session, mode: str = WorkspaceMode.DEMO_ISOLATED.value
+) -> Workspace:
     ws = Workspace(mode=mode)
     session.add(ws)
     session.flush()
@@ -61,6 +67,14 @@ def _create_lot(
     storage_condition: str = StorageCondition.AMBIENT.value,
     min_acceptable_price_per_kg: Decimal = Decimal("40.00"),
     fallback_net_per_kg: Decimal = Decimal("15.00"),
+    version: int = 1,
+    lat: float | None = 22.40,
+    lng: float | None = 87.74,
+    vision_gate2_clarity: str | None = None,
+    observed_condition: str | None = None,
+    weather_humidity_pct: float | None = None,
+    weather_rain_mm: float | None = None,
+    freshness_risk: str | None = None,
 ) -> HarvestLot:
     lot = HarvestLot(
         workspace_id=workspace_id,
@@ -73,10 +87,16 @@ def _create_lot(
         pending_external_offer_kg=pending_external_offer_kg,
         storage_condition=storage_condition,
         district="Purba Medinipur",
-        lat=22.40,
-        lng=87.74,
+        lat=lat,
+        lng=lng,
         min_acceptable_price_per_kg=min_acceptable_price_per_kg,
         fallback_net_per_kg=fallback_net_per_kg,
+        version=version,
+        vision_gate2_clarity=vision_gate2_clarity,
+        observed_condition=observed_condition,
+        weather_humidity_pct=weather_humidity_pct,
+        weather_rain_mm=weather_rain_mm,
+        freshness_risk=freshness_risk,
     )
     session.add(lot)
     return lot
@@ -93,7 +113,9 @@ def _create_buyer(
     price_per_kg: Decimal = Decimal("65.00"),
     variable_cost_per_kg: Decimal = Decimal("2.00"),
     fixed_trip_cost: Decimal = Decimal("150.00"),
+    distance_km: float | None = 42.5,
     flower_type: str = FlowerType.MARIGOLD.value,
+    version: int = 1,
 ) -> Buyer:
     buyer = Buyer(
         workspace_id=workspace_id,
@@ -105,13 +127,14 @@ def _create_buyer(
         price_per_kg=price_per_kg,
         variable_cost_per_kg=variable_cost_per_kg,
         fixed_trip_cost=fixed_trip_cost,
-        distance_km=42.5,
+        distance_km=distance_km,
         max_capacity_kg=max_capacity_kg,
         remaining_capacity_kg=remaining_capacity_kg,
         deadline_at=_future(8),
         expires_at=_future(4),
         auto_match_authorized=auto_match_authorized,
         is_active=True,
+        version=version,
     )
     session.add(buyer)
     return buyer
@@ -161,9 +184,13 @@ def test_schema_tables_and_columns_initialized(db_engine: Engine) -> None:
     assert expected_lot_cols.issubset(lot_cols)
 
     buyer_cols = {c["name"] for c in inspector.get_columns("buyers")}
-    assert {"expires_at", "deadline_at", "auto_match_authorized", "is_synthetic_demo", "version"}.issubset(
-        buyer_cols
-    )
+    assert {
+        "expires_at",
+        "deadline_at",
+        "auto_match_authorized",
+        "is_synthetic_demo",
+        "version",
+    }.issubset(buyer_cols)
 
 
 def test_sqlite_foreign_keys_pragma_enabled(db_engine: Engine) -> None:
@@ -172,16 +199,74 @@ def test_sqlite_foreign_keys_pragma_enabled(db_engine: Engine) -> None:
     assert fk_enabled == 1
 
 
-def test_postgresql_ddl_compilation_compatibility() -> None:
-    """Verify every locked table compiles cleanly to PostgreSQL DDL."""
+def test_file_sqlite_enables_wal_and_foreign_keys() -> None:
+    cache_dir = Path(".pytest_cache")
+    cache_dir.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache_dir) as temp_dir:
+        db_file = Path(temp_dir) / "bloomreserve_wal.db"
+        engine = create_db_engine(f"sqlite:///{db_file.as_posix()}")
+        try:
+            init_db(engine)
+            with engine.connect() as conn:
+                fk_enabled = conn.execute(text("PRAGMA foreign_keys")).scalar_one()
+                journal_mode = conn.execute(text("PRAGMA journal_mode")).scalar_one()
+            assert fk_enabled == 1
+            assert str(journal_mode).lower() == "wal"
+        finally:
+            engine.dispose()
+
+
+def test_postgresql_ddl_compilation_and_url_normalization() -> None:
+    """Verify PostgreSQL DDL compilation (UUID, NUMERIC, CHECK, composite FKs) and URL normalization."""
     pg_dialect = postgresql.dialect()
+    ddls: dict[str, str] = {}
     for table in Base.metadata.sorted_tables:
         ddl = str(CreateTable(table).compile(dialect=pg_dialect))
+        ddls[table.name] = ddl
         assert f"CREATE TABLE {table.name}" in ddl
         assert "UUID" in ddl
+        assert "CHECK" in ddl
 
-    settings = Settings(database_url="postgres://user:pass@db.example.com:5432/postgres")
-    assert settings.normalized_database_url.startswith("postgresql://")
+    assert "NUMERIC(10, 3)" in ddls["harvest_lots"]
+    assert "NUMERIC(12, 2)" in ddls["harvest_lots"]
+    assert "FOREIGN KEY(workspace_id, harvest_lot_id) REFERENCES harvest_lots (workspace_id, id)" in ddls["orders"]
+    assert "FOREIGN KEY(workspace_id, buyer_id) REFERENCES buyers (workspace_id, id)" in ddls["orders"]
+    assert (
+        "FOREIGN KEY(workspace_id, harvest_lot_id) REFERENCES harvest_lots (workspace_id, id)"
+        in ddls["recovery_proposals"]
+    )
+
+    assert (
+        normalize_database_url("postgres://user:pass@db.example.com:5432/postgres")
+        == "postgresql+psycopg://user:pass@db.example.com:5432/postgres"
+    )
+    assert (
+        normalize_database_url("postgresql://user:pass@db.example.com:5432/postgres")
+        == "postgresql+psycopg://user:pass@db.example.com:5432/postgres"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg://user:pass@db.example.com:5432/postgres")
+        == "postgresql+psycopg://user:pass@db.example.com:5432/postgres"
+    )
+    assert (
+        normalize_database_url("postgresql+asyncpg://user:pass@db.example.com:5432/postgres")
+        == "postgresql+asyncpg://user:pass@db.example.com:5432/postgres"
+    )
+    settings = Settings(database_url="postgresql://user:pass@db.example.com:5432/postgres")
+    assert settings.normalized_database_url.startswith("postgresql+psycopg://")
+
+
+def test_settings_mask_secrets_with_secret_str() -> None:
+    settings = Settings(
+        session_secret_key="super-secret-signing-key",
+        groq_api_key="gsk_test_secret_key",
+        gnani_api_key="gnani_test_secret_key",
+    )
+    rendered = f"{settings!r} {settings}"
+    assert "super-secret-signing-key" not in rendered
+    assert "gsk_test_secret_key" not in rendered
+    assert "gnani_test_secret_key" not in rendered
+    assert settings.session_secret_key.get_secret_value() == "super-secret-signing-key"
 
 
 def test_valid_full_graph_insert_and_roundtrip(db_session: Session) -> None:
@@ -238,10 +323,12 @@ def test_valid_full_graph_insert_and_roundtrip(db_session: Session) -> None:
     assert fetched_lot.risk_assumptions_json == {"source": "ICAR + Open-Meteo"}
 
 
-def test_inventory_conservation_accepts_decimal_fractions(db_session: Session) -> None:
-    """0.1 + 0.2 == 0.3 must not trigger false-positive CHECK failure on SQLite."""
+def test_inventory_conservation_accepts_decimal_fractions_and_rejects_excess_scale(
+    db_session: Session,
+) -> None:
+    """0.1 + 0.2 == 0.3 passes and preserves exact scale; sub-gram/sub-paisa scale is rejected."""
     ws = _create_workspace(db_session)
-    _create_lot(
+    lot = _create_lot(
         db_session,
         ws.id,
         total_kg=Decimal("0.300"),
@@ -252,8 +339,34 @@ def test_inventory_conservation_accepts_decimal_fractions(db_session: Session) -
     )
     db_session.commit()
 
+    fetched = db_session.get(HarvestLot, lot.id)
+    assert fetched is not None
+    assert fetched.total_kg == Decimal("0.300")
+    assert fetched.available_kg == Decimal("0.100")
 
-def test_inventory_conservation_rejects_mismatch_on_insert_and_update(
+    # Excess decimal precision (>3 decimal places for kg) is rejected by QuantizedDecimal.
+    _create_lot(
+        db_session,
+        ws.id,
+        total_kg=Decimal("10.0005"),
+        available_kg=Decimal("10.0005"),
+    )
+    with pytest.raises(StatementError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Excess decimal precision (>2 decimal places for INR) is rejected by QuantizedDecimal.
+    _create_lot(
+        db_session,
+        ws.id,
+        min_acceptable_price_per_kg=Decimal("40.125"),
+    )
+    with pytest.raises(StatementError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_inventory_conservation_rejects_micro_drift_and_mismatches(
     db_session: Session,
 ) -> None:
     ws = _create_workspace(db_session)
@@ -277,6 +390,17 @@ def test_inventory_conservation_rejects_mismatch_on_insert_and_update(
 
     lot.available_kg = Decimal("95.000")  # sum is now 95 != 100
     with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Even raw SQL bypassing QuantizedDecimal cannot smuggle 0.00001 kg drift.
+    with pytest.raises(IntegrityError):
+        db_session.execute(
+            text(
+                "UPDATE harvest_lots SET available_kg = 99.99999 WHERE id = :lot_id"
+            ),
+            {"lot_id": lot.id.hex},
+        )
         db_session.commit()
     db_session.rollback()
 
@@ -326,7 +450,66 @@ def test_client_request_id_uniqueness_enforced(db_session: Session) -> None:
     db_session.rollback()
 
 
-def test_foreign_keys_reject_orphans_and_restrict_order_parents(
+def test_cross_workspace_foreign_keys_rejected(db_session: Session) -> None:
+    """Orders and RecoveryProposals cannot reference lots or buyers from another workspace."""
+    ws_a = _create_workspace(db_session)
+    ws_b = _create_workspace(db_session)
+    lot_a = _create_lot(db_session, ws_a.id)
+    lot_b = _create_lot(db_session, ws_b.id)
+    buyer_a = _create_buyer(db_session, ws_a.id)
+    buyer_b = _create_buyer(db_session, ws_b.id)
+    db_session.commit()
+
+    # Order in ws_a referencing lot_b (different workspace) must fail.
+    db_session.add(
+        Order(
+            workspace_id=ws_a.id,
+            harvest_lot_id=lot_b.id,
+            buyer_id=buyer_a.id,
+            quantity_kg=Decimal("10.000"),
+            unit_price=Decimal("50.00"),
+            expected_net_inr=Decimal("500.00"),
+            status=OrderStatus.PLATFORM_VERIFIED_CONFIRMED.value,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Order in ws_a referencing buyer_b (different workspace) must fail.
+    db_session.add(
+        Order(
+            workspace_id=ws_a.id,
+            harvest_lot_id=lot_a.id,
+            buyer_id=buyer_b.id,
+            quantity_kg=Decimal("10.000"),
+            unit_price=Decimal("50.00"),
+            expected_net_inr=Decimal("500.00"),
+            status=OrderStatus.PLATFORM_VERIFIED_CONFIRMED.value,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # RecoveryProposal in ws_a referencing lot_b (different workspace) must fail.
+    db_session.add(
+        RecoveryProposal(
+            workspace_id=ws_a.id,
+            harvest_lot_id=lot_b.id,
+            trigger_reason=TriggerReason.ORDER_CANCELLED.value,
+            unallocated_kg=Decimal("10.000"),
+            status=RecoveryProposalStatus.AWAITING_FARMER_APPROVAL.value,
+            allocations_json=[],
+            expires_at=_future(1),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_foreign_keys_reject_orphans_and_preserve_order_history(
     db_session: Session,
 ) -> None:
     # Orphan HarvestLot referencing nonexistent workspace
@@ -358,14 +541,14 @@ def test_foreign_keys_reject_orphans_and_restrict_order_parents(
         db_session.commit()
     db_session.rollback()
 
-    # ON DELETE RESTRICT prevents deleting a lot with existing orders
-    ws2 = _create_workspace(db_session)
-    lot = _create_lot(db_session, ws2.id)
-    buyer = _create_buyer(db_session, ws2.id)
+    # Workspace with orders: deleting lot, buyer, OR workspace is blocked (preserves order history)
+    ws_with_order = _create_workspace(db_session)
+    lot = _create_lot(db_session, ws_with_order.id)
+    buyer = _create_buyer(db_session, ws_with_order.id)
     db_session.flush()
     db_session.add(
         Order(
-            workspace_id=ws2.id,
+            workspace_id=ws_with_order.id,
             harvest_lot_id=lot.id,
             buyer_id=buyer.id,
             quantity_kg=Decimal("10.000"),
@@ -381,88 +564,188 @@ def test_foreign_keys_reject_orphans_and_restrict_order_parents(
         db_session.commit()
     db_session.rollback()
 
+    db_session.delete(buyer)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
 
-def test_buyer_capacity_and_external_auto_match_constraints(
-    db_session: Session,
+    db_session.delete(ws_with_order)
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+    # Raw SQL workspace delete is also blocked when orders exist
+    with pytest.raises(IntegrityError):
+        db_session.execute(
+            text("DELETE FROM workspaces WHERE id = :ws_id"),
+            {"ws_id": ws_with_order.id.hex},
+        )
+        db_session.commit()
+    db_session.rollback()
+
+    # Workspace WITHOUT orders cascades cleanly to lots, buyers, and recovery proposals
+    ws_clean = _create_workspace(db_session)
+    clean_lot = _create_lot(db_session, ws_clean.id)
+    clean_buyer = _create_buyer(db_session, ws_clean.id)
+    db_session.flush()
+    clean_proposal = RecoveryProposal(
+        workspace_id=ws_clean.id,
+        harvest_lot_id=clean_lot.id,
+        trigger_reason=TriggerReason.SURPLUS_RISK.value,
+        unallocated_kg=Decimal("10.000"),
+        status=RecoveryProposalStatus.NO_FEASIBLE_RECOVERY.value,
+        allocations_json=[],
+        expires_at=_future(1),
+    )
+    db_session.add(clean_proposal)
+    db_session.commit()
+
+    db_session.delete(ws_clean)
+    db_session.commit()
+
+    assert db_session.get(Workspace, ws_clean.id) is None
+    assert db_session.get(HarvestLot, clean_lot.id) is None
+    assert db_session.get(Buyer, clean_buyer.id) is None
+    assert db_session.get(RecoveryProposal, clean_proposal.id) is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_capacity_kg": Decimal("50.000"), "remaining_capacity_kg": Decimal("60.000")},
+        {"max_capacity_kg": Decimal("-5.000"), "remaining_capacity_kg": Decimal("-5.000")},
+        {"remaining_capacity_kg": Decimal("-1.000")},
+        {"price_per_kg": Decimal("-10.00")},
+        {"variable_cost_per_kg": Decimal("-1.00")},
+        {"fixed_trip_cost": Decimal("-50.00")},
+        {"distance_km": -2.5},
+        {"buyer_type": "unauthorized_type"},
+        {"flower_type": "tulip"},
+        {"version": 0},
+        {
+            "buyer_type": BuyerType.EXTERNAL_FARMER_CONTACT.value,
+            "auto_match_authorized": True,
+        },
+    ],
+)
+def test_buyer_constraints_enforced(
+    db_session: Session, overrides: dict[str, object]
 ) -> None:
     ws = _create_workspace(db_session)
+    _create_buyer(db_session, ws.id, **overrides)  # type: ignore[arg-type]
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
 
-    # remaining_capacity_kg > max_capacity_kg must fail
+
+def test_external_buyer_without_auto_match_succeeds(db_session: Session) -> None:
+    ws = _create_workspace(db_session)
     _create_buyer(
         db_session,
         ws.id,
-        max_capacity_kg=Decimal("50.000"),
-        remaining_capacity_kg=Decimal("60.000"),
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
-
-    # external_farmer_contact with auto_match_authorized=True must fail
-    ws2 = _create_workspace(db_session)
-    _create_buyer(
-        db_session,
-        ws2.id,
-        buyer_type=BuyerType.EXTERNAL_FARMER_CONTACT.value,
-        auto_match_authorized=True,
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
-
-    # external_farmer_contact with auto_match_authorized=False succeeds
-    ws3 = _create_workspace(db_session)
-    _create_buyer(
-        db_session,
-        ws3.id,
         buyer_type=BuyerType.EXTERNAL_FARMER_CONTACT.value,
         auto_match_authorized=False,
     )
     db_session.commit()
 
 
-def test_enum_and_order_quantity_constraints(db_session: Session) -> None:
-    # Invalid workspace mode
-    db_session.add(Workspace(mode="invalid_mode"))
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"flower_type": "orchid"},
+        {"storage_condition": "frozen"},
+        {"vision_gate2_clarity": "blurry"},
+        {"observed_condition": "grade_a"},
+        {"freshness_risk": "6_hours_left"},
+        {"lat": 95.0},
+        {"lng": -185.0},
+        {"weather_humidity_pct": 120.0},
+        {"weather_rain_mm": -0.5},
+        {"version": 0},
+    ],
+)
+def test_harvest_lot_domain_and_vision_constraints(
+    db_session: Session, overrides: dict[str, object]
+) -> None:
+    ws = _create_workspace(db_session)
+    _create_lot(db_session, ws.id, **overrides)  # type: ignore[arg-type]
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
 
-    # Invalid order quantity_kg <= 0
+
+@pytest.mark.parametrize(
+    "order_overrides",
+    [
+        {"quantity_kg": Decimal("0.000")},
+        {"quantity_kg": Decimal("-5.000")},
+        {"unit_price": Decimal("-10.00")},
+        {"fixed_trip_cost": Decimal("-1.00")},
+        {"variable_cost_per_kg": Decimal("-1.00")},
+        {"status": "auto_accepted"},
+    ],
+)
+def test_order_constraints_enforced(
+    db_session: Session, order_overrides: dict[str, object]
+) -> None:
     ws = _create_workspace(db_session)
     lot = _create_lot(db_session, ws.id)
     buyer = _create_buyer(db_session, ws.id)
     db_session.flush()
-    db_session.add(
-        Order(
-            workspace_id=ws.id,
-            harvest_lot_id=lot.id,
-            buyer_id=buyer.id,
-            quantity_kg=Decimal("0.000"),
-            unit_price=Decimal("50.00"),
-            expected_net_inr=Decimal("0.00"),
-            status=OrderStatus.PLATFORM_VERIFIED_CONFIRMED.value,
-        )
-    )
+
+    kwargs: dict[str, object] = {
+        "workspace_id": ws.id,
+        "harvest_lot_id": lot.id,
+        "buyer_id": buyer.id,
+        "quantity_kg": Decimal("10.000"),
+        "unit_price": Decimal("50.00"),
+        "fixed_trip_cost": Decimal("0.00"),
+        "variable_cost_per_kg": Decimal("0.00"),
+        "expected_net_inr": Decimal("500.00"),
+        "status": OrderStatus.PLATFORM_VERIFIED_CONFIRMED.value,
+    }
+    kwargs.update(order_overrides)
+    db_session.add(Order(**kwargs))  # type: ignore[arg-type]
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()
 
-    # Invalid recovery proposal status
-    ws2 = _create_workspace(db_session)
-    lot2 = _create_lot(db_session, ws2.id)
+
+@pytest.mark.parametrize(
+    "proposal_overrides",
+    [
+        {"trigger_reason": "random_trigger"},
+        {"unallocated_kg": Decimal("-1.000")},
+        {"status": "auto_confirmed_without_farmer"},
+        {"fallback_remaining_kg": Decimal("-0.500")},
+    ],
+)
+def test_recovery_proposal_constraints_enforced(
+    db_session: Session, proposal_overrides: dict[str, object]
+) -> None:
+    ws = _create_workspace(db_session)
+    lot = _create_lot(db_session, ws.id)
     db_session.flush()
-    db_session.add(
-        RecoveryProposal(
-            workspace_id=ws2.id,
-            harvest_lot_id=lot2.id,
-            trigger_reason=TriggerReason.ORDER_CANCELLED.value,
-            unallocated_kg=Decimal("10.000"),
-            status="auto_confirmed_without_farmer",
-            allocations_json=[],
-            expires_at=_future(1),
-        )
-    )
+
+    kwargs: dict[str, object] = {
+        "workspace_id": ws.id,
+        "harvest_lot_id": lot.id,
+        "trigger_reason": TriggerReason.ORDER_CANCELLED.value,
+        "unallocated_kg": Decimal("10.000"),
+        "status": RecoveryProposalStatus.AWAITING_FARMER_APPROVAL.value,
+        "allocations_json": [],
+        "fallback_remaining_kg": Decimal("0.000"),
+        "expires_at": _future(1),
+    }
+    kwargs.update(proposal_overrides)
+    db_session.add(RecoveryProposal(**kwargs))  # type: ignore[arg-type]
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_workspace_mode_constraint_enforced(db_session: Session) -> None:
+    db_session.add(Workspace(mode="invalid_mode"))
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()

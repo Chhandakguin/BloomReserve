@@ -7,8 +7,8 @@ Implements the 5 core tables defined in TECHNICAL_SPEC.md Section 2:
 - orders
 - recovery_proposals
 
-All inventory invariants, capacity bounds, foreign keys, and enum value checks
-are enforced directly in the database schema via CHECK and FOREIGN KEY constraints.
+All inventory invariants, capacity bounds, composite workspace-scoped foreign keys,
+decimal scale enforcement, and enum value checks are enforced directly in the schema.
 """
 
 from __future__ import annotations
@@ -26,15 +26,16 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Integer,
-    Numeric,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db.base import Base, utcnow
+from app.db.base import Base, QuantizedDecimal, utcnow
 
 
 class WorkspaceMode(StrEnum):
@@ -130,8 +131,10 @@ class Workspace(Base):
     buyers: Mapped[list[Buyer]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan"
     )
+    # Order history is preserved via ON DELETE RESTRICT on Order foreign keys;
+    # do not cascade-delete orders when deleting a workspace.
     orders: Mapped[list[Order]] = relationship(
-        back_populates="workspace", cascade="all, delete-orphan"
+        back_populates="workspace", passive_deletes="all"
     )
     recovery_proposals: Mapped[list[RecoveryProposal]] = relationship(
         back_populates="workspace", cascade="all, delete-orphan"
@@ -143,6 +146,7 @@ class HarvestLot(Base):
 
     __tablename__ = "harvest_lots"
     __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_harvest_lots_workspace_id_id"),
         CheckConstraint(
             "flower_type IN ('marigold', 'rose', 'tuberose', 'jasmine', 'other')",
             name="harvest_lot_flower_type_valid",
@@ -166,10 +170,10 @@ class HarvestLot(Base):
             "pending_external_offer_kg >= 0",
             name="harvest_lot_pending_external_offer_kg_non_negative",
         ),
-        # Inventory conservation invariant (tolerates IEEE-754 float rounding in SQLite
-        # while strictly enforcing conservation to 0.0001 kg across SQLite & Postgres).
+        # Tight inventory conservation invariant (tolerates IEEE-754 double rounding
+        # on SQLite ~1e-16 while rejecting drift >= 1 milligram across SQLite & Postgres).
         CheckConstraint(
-            "ABS((available_kg + reserved_kg + confirmed_sold_kg + pending_external_offer_kg) - total_kg) < 0.0001",
+            "ABS((available_kg + reserved_kg + confirmed_sold_kg + pending_external_offer_kg) - total_kg) < 0.000001",
             name="harvest_lot_inventory_conservation",
         ),
         CheckConstraint(
@@ -226,16 +230,18 @@ class HarvestLot(Base):
     )
 
     flower_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    total_kg: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
-    available_kg: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
+    total_kg: Mapped[Decimal] = mapped_column(QuantizedDecimal(10, 3), nullable=False)
+    available_kg: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(10, 3), nullable=False
+    )
     reserved_kg: Mapped[Decimal] = mapped_column(
-        Numeric(10, 3), nullable=False, default=Decimal("0.000")
+        QuantizedDecimal(10, 3), nullable=False, default=Decimal("0.000")
     )
     confirmed_sold_kg: Mapped[Decimal] = mapped_column(
-        Numeric(10, 3), nullable=False, default=Decimal("0.000")
+        QuantizedDecimal(10, 3), nullable=False, default=Decimal("0.000")
     )
     pending_external_offer_kg: Mapped[Decimal] = mapped_column(
-        Numeric(10, 3), nullable=False, default=Decimal("0.000")
+        QuantizedDecimal(10, 3), nullable=False, default=Decimal("0.000")
     )
 
     harvested_at: Mapped[datetime] = mapped_column(
@@ -248,10 +254,10 @@ class HarvestLot(Base):
     lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     min_acceptable_price_per_kg: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
     fallback_net_per_kg: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
@@ -277,9 +283,17 @@ class HarvestLot(Base):
     )
 
     workspace: Mapped[Workspace] = relationship(back_populates="harvest_lots")
-    orders: Mapped[list[Order]] = relationship(back_populates="harvest_lot")
+    orders: Mapped[list[Order]] = relationship(
+        back_populates="harvest_lot",
+        foreign_keys="[Order.workspace_id, Order.harvest_lot_id]",
+        overlaps="workspace,orders",
+        passive_deletes="all",
+    )
     recovery_proposals: Mapped[list[RecoveryProposal]] = relationship(
-        back_populates="harvest_lot", cascade="all, delete-orphan"
+        back_populates="harvest_lot",
+        foreign_keys="[RecoveryProposal.workspace_id, RecoveryProposal.harvest_lot_id]",
+        overlaps="workspace,recovery_proposals",
+        cascade="all, delete-orphan",
     )
 
 
@@ -288,6 +302,7 @@ class Buyer(Base):
 
     __tablename__ = "buyers"
     __table_args__ = (
+        UniqueConstraint("workspace_id", "id", name="uq_buyers_workspace_id_id"),
         CheckConstraint(
             "buyer_type IN ('standing_platform', 'external_farmer_contact')",
             name="buyer_type_valid",
@@ -343,18 +358,22 @@ class Buyer(Base):
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     flower_type: Mapped[str] = mapped_column(String(32), nullable=False)
 
-    price_per_kg: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    price_per_kg: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(12, 2), nullable=False
+    )
     variable_cost_per_kg: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
     fixed_trip_cost: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
     distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
 
-    max_capacity_kg: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
+    max_capacity_kg: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(10, 3), nullable=False
+    )
     remaining_capacity_kg: Mapped[Decimal] = mapped_column(
-        Numeric(10, 3), nullable=False
+        QuantizedDecimal(10, 3), nullable=False
     )
     deadline_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
@@ -376,14 +395,31 @@ class Buyer(Base):
     )
 
     workspace: Mapped[Workspace] = relationship(back_populates="buyers")
-    orders: Mapped[list[Order]] = relationship(back_populates="buyer")
+    orders: Mapped[list[Order]] = relationship(
+        back_populates="buyer",
+        foreign_keys="[Order.workspace_id, Order.buyer_id]",
+        overlaps="workspace,orders,harvest_lot",
+        passive_deletes="all",
+    )
 
 
 class Order(Base):
-    """Order or external pending offer linking a harvest lot and a buyer."""
+    """Order or external pending offer linking a harvest lot and a buyer in the same workspace."""
 
     __tablename__ = "orders"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "harvest_lot_id"],
+            ["harvest_lots.workspace_id", "harvest_lots.id"],
+            ondelete="RESTRICT",
+            name="fk_orders_workspace_harvest_lot",
+        ),
+        ForeignKeyConstraint(
+            ["workspace_id", "buyer_id"],
+            ["buyers.workspace_id", "buyers.id"],
+            ondelete="RESTRICT",
+            name="fk_orders_workspace_buyer",
+        ),
         CheckConstraint("quantity_kg > 0", name="order_quantity_positive"),
         CheckConstraint("unit_price >= 0", name="order_unit_price_non_negative"),
         CheckConstraint(
@@ -405,32 +441,30 @@ class Order(Base):
     )
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        ForeignKey("workspaces.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
     harvest_lot_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("harvest_lots.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
+        Uuid(as_uuid=True), nullable=False, index=True
     )
     buyer_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("buyers.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
+        Uuid(as_uuid=True), nullable=False, index=True
     )
 
-    quantity_kg: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
-    unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    quantity_kg: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(10, 3), nullable=False
+    )
+    unit_price: Mapped[Decimal] = mapped_column(QuantizedDecimal(12, 2), nullable=False)
     fixed_trip_cost: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
     variable_cost_per_kg: Mapped[Decimal] = mapped_column(
-        Numeric(12, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(12, 2), nullable=False, default=Decimal("0.00")
     )
-    expected_net_inr: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    expected_net_inr: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(14, 2), nullable=False
+    )
 
     status: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(
@@ -444,8 +478,16 @@ class Order(Base):
     )
 
     workspace: Mapped[Workspace] = relationship(back_populates="orders")
-    harvest_lot: Mapped[HarvestLot] = relationship(back_populates="orders")
-    buyer: Mapped[Buyer] = relationship(back_populates="orders")
+    harvest_lot: Mapped[HarvestLot] = relationship(
+        back_populates="orders",
+        foreign_keys=[workspace_id, harvest_lot_id],
+        overlaps="workspace,orders",
+    )
+    buyer: Mapped[Buyer] = relationship(
+        back_populates="orders",
+        foreign_keys=[workspace_id, buyer_id],
+        overlaps="workspace,orders,harvest_lot",
+    )
 
 
 class RecoveryProposal(Base):
@@ -453,6 +495,12 @@ class RecoveryProposal(Base):
 
     __tablename__ = "recovery_proposals"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "harvest_lot_id"],
+            ["harvest_lots.workspace_id", "harvest_lots.id"],
+            ondelete="CASCADE",
+            name="fk_recovery_proposals_workspace_harvest_lot",
+        ),
         CheckConstraint(
             "trigger_reason IN ('order_cancelled', 'surplus_risk', 'manual_recheck')",
             name="recovery_proposal_trigger_reason_valid",
@@ -482,27 +530,26 @@ class RecoveryProposal(Base):
         index=True,
     )
     harvest_lot_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True),
-        ForeignKey("harvest_lots.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
+        Uuid(as_uuid=True), nullable=False, index=True
     )
 
     trigger_reason: Mapped[str] = mapped_column(String(32), nullable=False)
-    unallocated_kg: Mapped[Decimal] = mapped_column(Numeric(10, 3), nullable=False)
+    unallocated_kg: Mapped[Decimal] = mapped_column(
+        QuantizedDecimal(10, 3), nullable=False
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     allocations_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, nullable=False, default=list
     )
 
     total_net_inr: Mapped[Decimal] = mapped_column(
-        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(14, 2), nullable=False, default=Decimal("0.00")
     )
     fallback_remaining_kg: Mapped[Decimal] = mapped_column(
-        Numeric(10, 3), nullable=False, default=Decimal("0.000")
+        QuantizedDecimal(10, 3), nullable=False, default=Decimal("0.000")
     )
     fallback_net_inr: Mapped[Decimal] = mapped_column(
-        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+        QuantizedDecimal(14, 2), nullable=False, default=Decimal("0.00")
     )
 
     explanation_en: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -517,4 +564,8 @@ class RecoveryProposal(Base):
     )
 
     workspace: Mapped[Workspace] = relationship(back_populates="recovery_proposals")
-    harvest_lot: Mapped[HarvestLot] = relationship(back_populates="recovery_proposals")
+    harvest_lot: Mapped[HarvestLot] = relationship(
+        back_populates="recovery_proposals",
+        foreign_keys=[workspace_id, harvest_lot_id],
+        overlaps="workspace,recovery_proposals",
+    )
