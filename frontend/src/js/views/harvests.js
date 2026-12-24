@@ -111,11 +111,22 @@ export function renderHarvestsOrders(state) {
                          <p class="font-label text-label-sm text-on-surface-variant tabular-nums">
                            ${esc(fmtInr(order.unit_price))}/kg • Net ${esc(fmtInr(order.expected_net_inr))} • ${esc(fmtTime(order.created_at))}
                          </p>
+                         <details class="rounded-md bg-surface px-2.5 py-1.5 font-label text-label-sm text-on-surface-variant">
+                           <summary class="cursor-pointer font-medium text-on-surface">${esc(d.viewDetails)}</summary>
+                           <div class="mt-1.5 flex flex-col gap-0.5 break-all tabular-nums">
+                             <span><strong>${esc(d.lotIdLabel)}:</strong> <code>${esc(harvestId.fullLotId)}</code></span>
+                             <span><strong>${esc(d.orderIdLabel)}:</strong> <code>${esc(harvestId.fullOrderId)}</code></span>
+                           </div>
+                         </details>
                          ${
                            isConfirmed
                              ? confirming
                                ? `<div class="rounded-lg bg-surface border border-risk-high p-3 flex flex-col gap-2">
                                     <span class="font-label text-label-sm font-semibold text-on-surface">${esc(d.cancelConfirmTitle(harvestId.confirmTarget))}</span>
+                                    <div class="font-label text-label-sm text-on-surface-variant break-all tabular-nums flex flex-col gap-0.5">
+                                      <span><strong>${esc(d.lotIdLabel)}:</strong> <code>${esc(harvestId.fullLotId)}</code></span>
+                                      <span><strong>${esc(d.orderIdLabel)}:</strong> <code>${esc(harvestId.fullOrderId)}</code></span>
+                                    </div>
                                     <span class="font-label text-label-sm text-on-surface">${esc(d.cancelNote)}</span>
                                     <div class="flex flex-wrap gap-2">
                                       <button type="button" data-action="cancel-order" data-order-id="${esc(order.id)}" ${state.busy.order ? "disabled" : ""}

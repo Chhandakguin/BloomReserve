@@ -742,6 +742,12 @@ function bindDynamicInputs() {
       const target = ev.target;
       if (!lotId || !target || !target.name) return;
       if (!state.orderFormDrafts[lotId]) state.orderFormDrafts[lotId] = {};
+      // Preserve the currently displayed buyer_id when quantity changes so an explicit
+      // commercial intent survives subsequent server refreshes even if that buyer becomes ineligible.
+      if (target.name === "quantity_kg" && !state.orderFormDrafts[lotId].buyer_id) {
+        const sel = form.querySelector("select[name='buyer_id']");
+        if (sel && sel.value) state.orderFormDrafts[lotId].buyer_id = sel.value;
+      }
       state.orderFormDrafts[lotId][target.name] = target.value;
       if (rerender || target.name === "buyer_id") {
         render();
@@ -1279,39 +1285,40 @@ async function handlePlaceOrder(ev) {
   const d = getDict(state.lang);
   const form = ev.currentTarget;
   const lotId = form.getAttribute("data-lot-id");
-  const lotVersion = Number(form.getAttribute("data-lot-version"));
-  const draft = (state.orderFormDrafts && state.orderFormDrafts[lotId]) || {};
   const selectEl = form.querySelector("select[name='buyer_id']");
-  const buyerId = (selectEl && selectEl.value) || draft.buyer_id || "";
-  const selectedOpt = selectEl && selectEl.options && selectEl.options[selectEl.selectedIndex];
+  // P3-06: Require an explicit, nonempty buyer selection matching current form state (no fallback!).
+  const buyerId = selectEl ? String(selectEl.value || "").trim() : "";
+  const qtyInput = form.querySelector("input[name='quantity_kg']");
+  const qty = qtyInput ? String(qtyInput.value || "").trim() : "";
+
+  if (!buyerId) {
+    state.errors.buyer = d.selectedBuyerUnavailableNotice;
+    render();
+    return;
+  }
+
   const matchedLot = (state.harvests || []).find((l) => String(l.id) === String(lotId));
   const matchedBuyer = (state.buyers || []).find((b) => String(b.id) === String(buyerId));
-  const buyerVersion = matchedBuyer
-    ? Number(matchedBuyer.version)
-    : selectedOpt
-      ? Number(selectedOpt.getAttribute("data-buyer-version"))
-      : null;
-  const qtyInput = form.querySelector("input[name='quantity_kg']");
-  const qty = String((qtyInput ? qtyInput.value : draft.quantity_kg) || "").trim();
 
-  // Preserve unsent input in state so conflict refresh never discards the user's terms.
+  // Preserve unsent commercial intention in state so conflict refresh never discards it.
   state.orderFormDrafts[lotId] = { buyer_id: buyerId, quantity_kg: qty };
 
-  // P3-06: Client-side eligibility & capacity guard (backend remains final authority).
-  if (matchedLot && matchedBuyer) {
-    if (!isBuyerEligibleForLot(matchedBuyer, matchedLot)) {
-      state.errors.buyer = d.noEligibleBuyers;
-      render();
-      return;
-    }
-    const limits = computeOrderLimits(matchedLot, matchedBuyer);
-    const validation = validateOrderQuantity(qty, limits.maxMilli, d);
-    if (!validation.valid) {
-      state.errors.buyer = validation.error;
-      render();
-      return;
-    }
+  if (!matchedLot || !matchedBuyer || !isBuyerEligibleForLot(matchedBuyer, matchedLot)) {
+    state.errors.buyer = d.selectedBuyerUnavailableNotice;
+    render();
+    return;
   }
+
+  const limits = computeOrderLimits(matchedLot, matchedBuyer);
+  const validation = validateOrderQuantity(qty, limits.maxMilli, d);
+  if (!validation.valid) {
+    state.errors.buyer = validation.error;
+    render();
+    return;
+  }
+
+  const lotVersion = Number(matchedLot.version);
+  const buyerVersion = Number(matchedBuyer.version);
 
   state.busy.order = true;
   state.errors.buyer = null;
@@ -1331,7 +1338,7 @@ async function handlePlaceOrder(ev) {
     await loadWorkspaceData();
   } catch (err) {
     // P3-06: Parse structured 409 conflict reasons, refresh authoritative data,
-    // preserve unsent input, and NEVER automatically retry the order POST.
+    // preserve unsent input (including explicit buyer_id), and NEVER auto-retry.
     const conflictMsg = formatStructuredOrderConflict(err, d);
     await loadWorkspaceData();
     state.errors.buyer = conflictMsg;

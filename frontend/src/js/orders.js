@@ -140,14 +140,20 @@ export function formatStructuredOrderConflict(err, dict) {
  */
 export function formatOrderHarvestIdentity(order, lotsById, lang) {
   const lotId = order && order.harvest_lot_id ? String(order.harvest_lot_id) : "";
+  const orderId = order && order.id ? String(order.id) : "";
   const lot = lotId && lotsById && Object.prototype.hasOwnProperty.call(lotsById, lotId) ? lotsById[lotId] : null;
   const shortLotRef = lotId ? `#${lotId.slice(0, 8)}` : "#unknown";
+  const shortOrderRef = orderId ? `#${orderId.slice(0, 8)}` : "#unknown";
   const flowerLabel = lot && lot.flower_type ? tFlower(lang, lot.flower_type) : "—";
   const district = lot && lot.district ? String(lot.district) : "—";
   const qtyText = order && order.quantity_kg !== undefined ? fmtKg(order.quantity_kg) : "—";
   return {
     lotId,
+    fullLotId: lotId || "unknown",
+    orderId,
+    fullOrderId: orderId || "unknown",
     shortLotRef,
+    shortOrderRef,
     flowerLabel,
     district,
     qtyText,

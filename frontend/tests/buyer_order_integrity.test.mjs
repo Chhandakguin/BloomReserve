@@ -54,10 +54,15 @@ async function bootBuyerApp({ fetchImpl, initialHash = "#buyer" }) {
       const [, lotId, lotVersion, inner] = m;
       const fListeners = new Map();
       const fields = new Map();
+      const unavailOpt = inner.match(/<option value="" selected disabled>/);
       const selOpt = inner.match(/<option value="([^"]+)" data-buyer-version="([^"]+)" selected>/);
       const firstOpt = inner.match(/<option value="([^"]+)" data-buyer-version="([^"]+)"/);
-      const opt = selOpt || firstOpt;
-      if (opt) fields.set("buyer_id", { name: "buyer_id", value: opt[1], optAttrs: { "data-buyer-version": opt[2] } });
+      if (unavailOpt) {
+        fields.set("buyer_id", { name: "buyer_id", value: "", optAttrs: {} });
+      } else {
+        const opt = selOpt || firstOpt;
+        if (opt) fields.set("buyer_id", { name: "buyer_id", value: opt[1], optAttrs: { "data-buyer-version": opt[2] } });
+      }
       const qtyM = inner.match(/name="quantity_kg"[^>]*value="([^"]*)"/);
       if (qtyM) fields.set("quantity_kg", { name: "quantity_kg", value: qtyM[1] });
       const form = {
@@ -417,4 +422,212 @@ test("P3-10: Two identical 40 kg orders for different harvests are distinguishab
   assert.deepEqual(cancelledIds, ["ord-beta"], "Cancellation must target ONLY ord-beta");
   assert.equal(orders.find((o) => o.id === "ord-alpha").status, "platform_verified_confirmed");
   assert.equal(orders.find((o) => o.id === "ord-beta").status, "cancelled");
+});
+
+test("P3-06 (Phase A): Select B, enter 9.221 kg, 409 + B capacity drops to 0 -> no auto-select of A; only explicit A permits POST", async () => {
+  const wsId = "ws-p306-explicit";
+  const lot1 = {
+    id: "lot-exp-1",
+    workspace_id: wsId,
+    flower_type: "marigold",
+    total_kg: "100.000",
+    available_kg: "100.000",
+    district: "Panskura",
+    version: 1,
+  };
+  let bCap = "20.000";
+  let bVer = 1;
+  const posted = [];
+
+  const env = await bootBuyerApp({
+    fetchImpl: async (url, opts = {}) => {
+      const method = (opts.method || "GET").toUpperCase();
+      if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "buyer", mode: "demo" });
+      if (url === "/api/harvests") return jsonResponse([lot1]);
+      if (url === "/api/buyers") {
+        return jsonResponse([
+          {
+            id: "buyer-A",
+            name: "Hub A",
+            buyer_type: "standing_platform",
+            flower_type: "marigold",
+            price_per_kg: "48.00",
+            max_capacity_kg: "50.000",
+            remaining_capacity_kg: "50.000",
+            deadline_at: FUTURE_ISO(),
+            expires_at: FUTURE_ISO(),
+            is_active: true,
+            version: 4,
+          },
+          {
+            id: "buyer-B",
+            name: "Hub B",
+            buyer_type: "standing_platform",
+            flower_type: "marigold",
+            price_per_kg: "52.00",
+            max_capacity_kg: "20.000",
+            remaining_capacity_kg: bCap,
+            deadline_at: FUTURE_ISO(),
+            expires_at: FUTURE_ISO(),
+            is_active: true,
+            version: bVer,
+          },
+        ]);
+      }
+      if (url === "/api/orders" && method === "GET") return jsonResponse([]);
+      if (url === "/api/orders" && method === "POST") {
+        const body = JSON.parse(opts.body);
+        posted.push(body);
+        if (posted.length === 1) {
+          // Server rejects B with 409 and B's capacity is now exhausted!
+          bCap = "0.000";
+          bVer = 2;
+          return jsonResponse(
+            { detail: { message: "Insufficient buyer capacity", reasons: ["insufficient_buyer_capacity"] } },
+            409
+          );
+        }
+        return jsonResponse({ id: "ord-a-ok", ...body }, 201);
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    },
+  });
+
+  // 1. Explicitly select B and enter 9.221 kg, then submit -> 409 + B capacity drops to 0
+  env.getOrderForms()[0].setField("buyer_id", "buyer-B", { optAttrs: { "data-buyer-version": "1" } });
+  env.getOrderForms()[0].setField("quantity_kg", "9.221");
+  env.getOrderForms()[0].submit();
+  await flush(16);
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].buyer_id, "buyer-B");
+  assert.equal(posted[0].quantity_kg, "9.221");
+
+  // 2. After refresh with B at 0 capacity: A MUST NOT be auto-selected; placeholder shown; 9.221 preserved; submit disabled!
+  const formHtml = env.getOrderForms()[0]._inner;
+  assert.ok(formHtml.includes('<option value="" selected disabled>'), "Unavailable placeholder must be selected");
+  assert.ok(!formHtml.includes('value="buyer-A" data-buyer-version="4" selected'), "Must NOT auto-select buyer-A");
+  assert.ok(formHtml.includes('value="9.221"'), "Entered 9.221 kg must be preserved");
+  assert.ok(/<button type="submit" disabled/.test(formHtml), "Submit button must be disabled until explicit selection");
+
+  // Submitting while placeholder is active must send 0 additional POSTs
+  env.getOrderForms()[0].submit();
+  await flush(10);
+  assert.equal(posted.length, 1, "No POST permitted while selected buyer is unavailable");
+
+  // 3. Explicitly select buyer-A -> now POST succeeds with buyer-A and preserved 9.221 kg!
+  env.getOrderForms()[0].setField("buyer_id", "buyer-A", { optAttrs: { "data-buyer-version": "4" } });
+  await flush(8);
+  env.getOrderForms()[0].submit();
+  await flush(16);
+  assert.equal(posted.length, 2);
+  assert.equal(posted[1].buyer_id, "buyer-A");
+  assert.equal(posted[1].quantity_kg, "9.221");
+  assert.equal(posted[1].expected_buyer_version, 4);
+});
+
+test("P3-10 (Phase A): Shared 8-char lot UUID prefix and duplicate orders on same lot have unique full-ID confirmations", async () => {
+  const wsId = "ws-p310-fullid";
+  const lot1 = {
+    id: "deadbeef-0000-0000-0000-000000000001",
+    workspace_id: wsId,
+    flower_type: "marigold",
+    total_kg: "100.000",
+    available_kg: "20.000",
+    district: "Panskura",
+    version: 1,
+  };
+  const lot2 = {
+    id: "deadbeef-0000-0000-0000-000000000002",
+    workspace_id: wsId,
+    flower_type: "marigold",
+    total_kg: "100.000",
+    available_kg: "60.000",
+    district: "Panskura",
+    version: 1,
+  };
+  const buyer = {
+    id: "b-shared",
+    name: "Wholesale Hub",
+    buyer_type: "standing_platform",
+    flower_type: "marigold",
+    price_per_kg: "50.00",
+    max_capacity_kg: "200.000",
+    remaining_capacity_kg: "80.000",
+    deadline_at: FUTURE_ISO(),
+    expires_at: FUTURE_ISO(),
+    is_active: true,
+    version: 1,
+  };
+  const orders = [
+    {
+      id: "ord-full-0000-0000-000000000001",
+      harvest_lot_id: lot1.id,
+      buyer_id: buyer.id,
+      quantity_kg: "40.000",
+      unit_price: "50.00",
+      expected_net_inr: "1800.00",
+      status: "platform_verified_confirmed",
+      created_at: "2026-12-24T10:00:00Z",
+    },
+    {
+      id: "ord-full-0000-0000-000000000002",
+      harvest_lot_id: lot1.id,
+      buyer_id: buyer.id,
+      quantity_kg: "40.000",
+      unit_price: "50.00",
+      expected_net_inr: "1800.00",
+      status: "platform_verified_confirmed",
+      created_at: "2026-12-24T10:01:00Z",
+    },
+    {
+      id: "ord-full-0000-0000-000000000003",
+      harvest_lot_id: lot2.id,
+      buyer_id: buyer.id,
+      quantity_kg: "40.000",
+      unit_price: "50.00",
+      expected_net_inr: "1800.00",
+      status: "platform_verified_confirmed",
+      created_at: "2026-12-24T10:02:00Z",
+    },
+  ];
+  const cancelledIds = [];
+
+  const env = await bootBuyerApp({
+    fetchImpl: async (url, opts = {}) => {
+      const method = (opts.method || "GET").toUpperCase();
+      if (url === "/api/sessions/me") return jsonResponse({ workspace_id: wsId, role: "buyer", mode: "demo" });
+      if (url === "/api/harvests") return jsonResponse([lot1, lot2]);
+      if (url === "/api/buyers") return jsonResponse([buyer]);
+      if (url === "/api/orders" && method === "GET") return jsonResponse(orders);
+      if (url.startsWith("/api/orders/") && url.endsWith("/cancel") && method === "POST") {
+        const oid = url.split("/")[3];
+        cancelledIds.push(oid);
+        const o = orders.find((x) => x.id === oid);
+        if (o) o.status = "cancelled";
+        return jsonResponse({ order: o, harvest_lot: lot1, recovery_proposal: null });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    },
+  });
+
+  // 1. Expandable details expose full lot IDs and full order IDs
+  assert.ok(env.appEl.innerHTML.includes(lot1.id));
+  assert.ok(env.appEl.innerHTML.includes(lot2.id));
+  assert.ok(env.appEl.innerHTML.includes("ord-full-0000-0000-000000000001"));
+  assert.ok(env.appEl.innerHTML.includes("ord-full-0000-0000-000000000002"));
+  assert.ok(env.appEl.innerHTML.includes("ord-full-0000-0000-000000000003"));
+
+  // 2. Prompt cancel on ord-2 (same lot1 as ord-1) -> confirmation includes full lot1 ID and full ord-2 ID
+  env.appEl.dispatchClick("cancel-order-prompt", { "data-order-id": "ord-full-0000-0000-000000000002" });
+  await flush(8);
+  const confirmBox = env.appEl.innerHTML.match(/<div class="rounded-lg bg-surface border border-risk-high[\s\S]*?<\/div>\s*<\/div>/)?.[0] || "";
+  assert.ok(confirmBox.includes(lot1.id), "Confirmation dialog must include full lot ID");
+  assert.ok(confirmBox.includes("ord-full-0000-0000-000000000002"), "Confirmation dialog must include full order ID");
+  assert.ok(!confirmBox.includes("ord-full-0000-0000-000000000001"), "Confirmation must not show other order ID");
+
+  // 3. Confirm cancel -> only ord-2 receives cancellation POST
+  env.appEl.dispatchClick("cancel-order", { "data-order-id": "ord-full-0000-0000-000000000002" });
+  await flush(14);
+  assert.deepEqual(cancelledIds, ["ord-full-0000-0000-000000000002"]);
 });
