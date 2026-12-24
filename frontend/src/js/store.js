@@ -405,7 +405,9 @@ export async function listOfflineDrafts(workspaceId) {
 }
 
 export async function deleteOfflineDraft(workspaceId, clientRequestId) {
-  if (!isSafeStorageKey(workspaceId) || !clientRequestId) return;
+  if (!isSafeStorageKey(workspaceId) || !clientRequestId) {
+    return { ok: true, error: null };
+  }
   try {
     const db = await openDraftDb();
     await new Promise((resolve, reject) => {
@@ -418,6 +420,9 @@ export async function deleteOfflineDraft(workspaceId, clientRequestId) {
           store.delete(clientRequestId);
         }
       };
+      getReq.onerror = () => {
+        reject(getReq.error || new Error("Failed to read draft before delete"));
+      };
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -427,7 +432,8 @@ export async function deleteOfflineDraft(workspaceId, clientRequestId) {
         reject(tx.error || new Error("Failed to delete draft"));
       };
     });
-  } catch {
-    // Best-effort cleanup.
+    return { ok: true, error: null };
+  } catch (err) {
+    return { ok: false, error: err?.message || "local_draft_cleanup_failed" };
   }
 }

@@ -141,8 +141,10 @@ let sessionGeneration = 0;
 let recordingReqSeq = 0;
 let workspaceReqSeq = 0;
 let voiceReqSeq = 0;
+let imageSelectGen = 0;
 let inspectReqSeq = 0;
 let buyerReqSeq = 0;
+const confirmedHarvestRequestIds = new Set();
 // Audio playback token is strictly separated from per-proposal status evidence & mutations.
 let audioPlaySeq = 0;
 let proposalExpiryTimer = null;
@@ -393,6 +395,9 @@ function isOnline() {
 
 function navigate(route, { pushHash = true } = {}) {
   const safeRoute = resolveAllowedRoute(route);
+  if (state.route === "voice" && safeRoute !== "voice") {
+    cancelActiveRecorder();
+  }
   state.route = safeRoute;
   if (pushHash && window.location.hash !== `#${safeRoute}`) {
     window.location.hash = `#${safeRoute}`;
@@ -400,6 +405,30 @@ function navigate(route, { pushHash = true } = {}) {
   if (!state.reportedTerminalStatus) state.ttsNotice = null;
   render();
   window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function clearInspectionMedia({ clearError = false } = {}) {
+  imageSelectGen += 1;
+  inspectReqSeq += 1;
+  const prevUrl = state.inspectImage && state.inspectImage.previewUrl;
+  state.inspectImage = null;
+  state.inspectResult = null;
+  state.busy.compress = false;
+  state.busy.inspect = false;
+  if (clearError) state.errors.inspect = null;
+  if (prevUrl) {
+    try {
+      URL.revokeObjectURL(prevUrl);
+    } catch {
+      // Ignore revoke errors.
+    }
+  }
+}
+
+function currentInspectLotId() {
+  const lots = state.harvests || [];
+  const lot = lots.find((l) => l.id === state.inspectLotId) || lots[0] || null;
+  return lot ? lot.id : null;
 }
 
 function cancelActiveRecorder() {
@@ -424,15 +453,7 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   inspectReqSeq += 1;
   buyerReqSeq += 1;
   cancelActiveRecorder();
-  if (state.inspectImage && state.inspectImage.previewUrl) {
-    try {
-      URL.revokeObjectURL(state.inspectImage.previewUrl);
-    } catch {
-      // Ignore revoke errors.
-    }
-  }
-  state.inspectImage = null;
-  state.inspectResult = null;
+  clearInspectionMedia({ clearError: true });
   state.inspectLotId = null;
   state.voiceResult = null;
   state.harvestForm = blankHarvestForm();
@@ -450,11 +471,9 @@ function clearRoleScopedMemory({ clearWorkspaceId = null } = {}) {
   state.confirmCancelOrderId = null;
   state.errors.voice = null;
   state.errors.harvestForm = null;
-  state.errors.inspect = null;
   state.notices.harvestForm = null;
+  state.notices.localCleanup = null;
   state.busy.voice = false;
-  state.busy.inspect = false;
-  state.busy.compress = false;
   state.busy.harvestSave = false;
   if (clearWorkspaceId) {
     recoveryStore.clearWorkspace(clearWorkspaceId);
@@ -565,7 +584,9 @@ async function refreshDrafts() {
     state.offlineDrafts = [];
     return;
   }
-  state.offlineDrafts = await listOfflineDrafts(state.session.workspace_id);
+  const rows = await listOfflineDrafts(state.session.workspace_id);
+  // P3-13: Filter out any draft whose client_request_id was already confirmed on the server.
+  state.offlineDrafts = rows.filter((r) => r && !confirmedHarvestRequestIds.has(r.client_request_id));
 }
 
 function renderShell(innerHtml) {
@@ -896,9 +917,16 @@ async function handleVoiceStart() {
     state.voiceRecording = true;
     state.voiceSeconds = 0;
     render();
-  } catch {
+  } catch (err) {
     if (!isRecordingContextValid()) return;
-    state.errors.voice = getDict(state.lang).micDenied;
+    const d = getDict(state.lang);
+    const code = err && err.code;
+    state.errors.voice =
+      code === "unsupported_format"
+        ? d.micUnsupportedFormat
+        : code === "start_failed"
+          ? d.micStartFailed
+          : d.micDenied;
     render();
   }
 }
@@ -1028,20 +1056,17 @@ async function submitHarvestPayload(payload) {
   state.busy.harvestSave = true;
   state.errors.harvestForm = null;
   state.notices.harvestForm = null;
+  state.notices.localCleanup = null;
   render();
+
+  let confirmedLot = null;
   try {
     const lot = await api.createHarvest(payload);
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
-    state.lastCreatedLotId = lot.id;
-    state.selectedLotId = lot.id;
-    state.inspectLotId = lot.id;
-    state.notices.harvestForm = d.harvestSavedMsg;
-    state.pendingHarvestSubmission = null;
-    state.editingDraftId = null;
-    state.harvestForm = blankHarvestForm();
-    await deleteOfflineDraft(wsId, payload.client_request_id);
-    await refreshDrafts();
-    await loadWorkspaceData();
+    if (!lot || !lot.id) {
+      throw new Error("Server returned an invalid harvest registration response.");
+    }
+    confirmedLot = lot;
   } catch (err) {
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
     if (err instanceof ApiError && err.networkError) {
@@ -1062,10 +1087,40 @@ async function submitHarvestPayload(payload) {
     } else {
       state.errors.harvestForm = err.message || "Could not save harvest.";
     }
-  } finally {
     state.busy.harvestSave = false;
     render();
+    return;
   }
+
+  // P3-13: Record confirmed server success BEFORE local IndexedDB cleanup so cleanup
+  // failures can NEVER turn a confirmed HTTP 201 into a false submission failure or duplicate lot.
+  confirmedHarvestRequestIds.add(payload.client_request_id);
+  state.lastCreatedLotId = confirmedLot.id;
+  state.selectedLotId = confirmedLot.id;
+  state.inspectLotId = confirmedLot.id;
+  if (!state.harvests.some((l) => String(l.id) === String(confirmedLot.id))) {
+    state.harvests = [confirmedLot, ...state.harvests];
+  }
+  state.notices.harvestForm = d.harvestSavedMsg;
+  state.errors.harvestForm = null;
+  state.pendingHarvestSubmission = null;
+  state.editingDraftId = null;
+  state.harvestForm = blankHarvestForm();
+  state.busy.harvestSave = false;
+  render();
+
+  // Separate local housekeeping & workspace refresh
+  try {
+    const rm = await deleteOfflineDraft(wsId, payload.client_request_id);
+    if (!rm || !rm.ok) {
+      state.notices.localCleanup = d.localCleanupWarning;
+    }
+  } catch {
+    state.notices.localCleanup = d.localCleanupWarning;
+  }
+  await refreshDrafts();
+  await loadWorkspaceData({ targetLotId: confirmedLot.id });
+  render();
 }
 
 async function handleHarvestSubmit(ev) {
@@ -1140,34 +1195,52 @@ async function handleInspectFilePick(ev) {
   if (!state.session || state.session.role !== "farmer") return;
   const file = ev.target.files && ev.target.files[0];
   if (!file) return;
-  const iSeq = ++inspectReqSeq;
-  const wsId = state.session.workspace_id;
+  const capturedLotId = currentInspectLotId();
+  if (!capturedLotId) return;
+
+  // P3-08: Increment generation, clear previous image/preview/result synchronously,
+  // revoke previous Blob URL AFTER removing from active state, and disable inspection until ready.
+  clearInspectionMedia({ clearError: true });
+  const capturedGen = imageSelectGen;
+  const capturedWsId = state.session.workspace_id;
+  const capturedSessionGen = sessionGeneration;
+
   state.busy.compress = true;
-  state.errors.inspect = null;
-  state.inspectResult = null;
-  if (state.inspectImage && state.inspectImage.previewUrl) {
-    URL.revokeObjectURL(state.inspectImage.previewUrl);
-  }
-  state.inspectImage = null;
   render();
+
+  const isImageStillOwned = () =>
+    Boolean(
+      capturedGen === imageSelectGen &&
+        capturedSessionGen === sessionGeneration &&
+        state.session &&
+        state.session.role === "farmer" &&
+        String(state.session.workspace_id) === String(capturedWsId) &&
+        String(currentInspectLotId()) === String(capturedLotId)
+    );
+
   try {
     const compressed = await compressImageToJpeg(file, { maxDim: 1280, quality: 0.82 });
-    if (
-      iSeq !== inspectReqSeq ||
-      !state.session ||
-      state.session.role !== "farmer" ||
-      String(state.session.workspace_id) !== String(wsId)
-    ) {
-      if (compressed && compressed.previewUrl) URL.revokeObjectURL(compressed.previewUrl);
+    if (!isImageStillOwned()) {
+      if (compressed && compressed.previewUrl) {
+        try {
+          URL.revokeObjectURL(compressed.previewUrl);
+        } catch {
+          // Ignore revoke errors.
+        }
+      }
       return;
     }
-    state.inspectImage = compressed;
+    state.inspectImage = {
+      ...compressed,
+      lotId: capturedLotId,
+      selectionGen: capturedGen,
+    };
   } catch (err) {
-    if (iSeq !== inspectReqSeq) return;
+    if (!isImageStillOwned()) return;
     state.errors.inspect = err.message || "Could not read or compress selected image.";
     state.inspectImage = null;
   } finally {
-    if (iSeq === inspectReqSeq) {
+    if (isImageStillOwned()) {
       state.busy.compress = false;
       render();
     }
@@ -1176,37 +1249,56 @@ async function handleInspectFilePick(ev) {
 
 async function handleRunInspection() {
   if (!state.session || state.session.role !== "farmer") return;
+  if (state.busy.compress || state.busy.inspect) return;
   const lots = state.harvests || [];
   const lot = lots.find((l) => l.id === state.inspectLotId) || lots[0];
-  if (!lot || !state.inspectImage) return;
+  const img = state.inspectImage;
+  if (!lot || !img) return;
+  // P3-08: Refuse submission if image does not belong to current harvest and selection generation.
+  if (String(img.lotId) !== String(lot.id) || img.selectionGen !== imageSelectGen) return;
+
   const iSeq = ++inspectReqSeq;
-  const wsId = state.session.workspace_id;
+  const capturedGen = imageSelectGen;
+  const capturedSessionGen = sessionGeneration;
+  const capturedWsId = state.session.workspace_id;
+  const capturedLotId = lot.id;
+  const capturedLotVersion = lot.version;
+  const capturedImageId = img.imageId;
 
   state.busy.inspect = true;
   state.errors.inspect = null;
   render();
+
+  const isInspectionStillValid = () =>
+    Boolean(
+      iSeq === inspectReqSeq &&
+        capturedGen === imageSelectGen &&
+        capturedSessionGen === sessionGeneration &&
+        state.session &&
+        state.session.role === "farmer" &&
+        String(state.session.workspace_id) === String(capturedWsId) &&
+        String(currentInspectLotId()) === String(capturedLotId) &&
+        state.inspectImage &&
+        state.inspectImage.imageId === capturedImageId
+    );
+
   try {
     const res = await api.inspectHarvest(
-      lot.id,
-      state.inspectImage.blob,
-      state.inspectImage.filename,
-      lot.version
+      capturedLotId,
+      img.blob,
+      img.filename,
+      capturedLotVersion
     );
-    if (
-      iSeq !== inspectReqSeq ||
-      !state.session ||
-      state.session.role !== "farmer" ||
-      String(state.session.workspace_id) !== String(wsId)
-    ) {
+    if (!isInspectionStillValid()) {
       return;
     }
     state.inspectResult = res;
     await loadWorkspaceData();
   } catch (err) {
-    if (iSeq !== inspectReqSeq) return;
+    if (!isInspectionStillValid()) return;
     state.errors.inspect = err.message || "Inspection failed.";
   } finally {
-    if (iSeq === inspectReqSeq) {
+    if (isInspectionStillValid()) {
       state.busy.inspect = false;
       render();
     }
@@ -1768,9 +1860,10 @@ appEl.addEventListener("click", async (ev) => {
       break;
     case "open-inspect": {
       const lotId = btn.getAttribute("data-lot-id");
-      if (lotId) state.inspectLotId = lotId;
-      state.errors.inspect = null;
-      state.inspectResult = null;
+      if (lotId && String(lotId) !== String(state.inspectLotId)) {
+        state.inspectLotId = lotId;
+      }
+      clearInspectionMedia({ clearError: true });
       navigate("inspect");
       break;
     }
@@ -1985,7 +2078,9 @@ appEl.addEventListener("change", (ev) => {
     loadWorkspaceData({ targetLotId: el.value }).then(render);
   } else if (action === "set-inspect-lot") {
     state.inspectLotId = el.value;
-    state.inspectResult = null;
+    // P3-08 / P3-13: Immediately clear image, preview & inspection result and rerender!
+    clearInspectionMedia({ clearError: true });
+    render();
   }
 });
 
@@ -1993,6 +2088,9 @@ window.addEventListener("hashchange", () => {
   const h = window.location.hash.replace(/^#/, "");
   const allowed = resolveAllowedRoute(h);
   if (ROUTES.has(h) && allowed !== state.route) {
+    if (state.route === "voice" && allowed !== "voice") {
+      cancelActiveRecorder();
+    }
     state.route = allowed;
     render();
     if (

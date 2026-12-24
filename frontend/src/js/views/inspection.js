@@ -77,7 +77,7 @@ export function renderInspection(state) {
                         <span class="font-label text-label-sm text-on-surface-variant block tabular-nums">${esc(imgState.width)}×${esc(imgState.height)} px • ${(imgState.compressedBytes / 1024).toFixed(1)} KB (was ${(imgState.originalBytes / 1024).toFixed(1)} KB)</span>
                       </div>
                     </div>
-                    <button type="button" data-action="run-inspection" ${state.busy.inspect ? "disabled" : ""}
+                    <button type="button" data-action="run-inspection" ${state.busy.inspect || state.busy.compress ? "disabled" : ""}
                       class="min-h-[52px] w-full px-5 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2 disabled:opacity-60">
                       ${state.busy.inspect ? icons.spinner() : ""}
                       <span>${esc(state.busy.inspect ? d.inspecting : d.inspectNow)}</span>

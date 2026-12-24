@@ -201,6 +201,12 @@ export function renderVoice(state) {
             : ""
         }
 
+        ${
+          state.notices.localCleanup
+            ? `<div role="status" class="sm:col-span-2 rounded-lg bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 font-label text-label-sm">${esc(state.notices.localCleanup)}</div>`
+            : ""
+        }
+
         <div class="sm:col-span-2 flex flex-wrap gap-3 pt-2">
           <button type="submit" ${state.busy.harvestSave ? "disabled" : ""}
             class="min-h-[52px] flex-1 px-6 py-3 rounded-md bg-primary text-on-primary font-label text-label-lg inline-flex items-center justify-center gap-2 disabled:opacity-60">
