@@ -25,9 +25,18 @@ WeatherStatus = Literal[
     "unavailable_no_location",
     "unavailable_provider_error",
     "malformed_response",
+    "coordinate_mismatch",
     "stale_weather",
 ]
 CoordinateSource = Literal["lot_coordinates", "district_lookup", "none"]
+
+# Maximum great-circle distance (km) tolerated between requested coordinates and
+# Open-Meteo's snapped NWP model grid cell. Global 0.25° (~28 km) weather grids
+# have ~20 km half-diagonal cell spacing plus up to ~1-cell coastal/land-mask snap;
+# 50.0 km accepts genuine grid snapping (e.g. 1.15 km observed for Jalpaiguri) while
+# rejecting misrouted or cross-region weather responses.
+OPEN_METEO_MAX_COORDINATE_DRIFT_KM: float = 50.0
+_EARTH_RADIUS_KM: float = 6371.0088
 
 # Deterministic center coordinates for major West Bengal / Bharat floriculture hubs.
 _KNOWN_DISTRICT_COORDS: dict[str, tuple[float, float]] = {
@@ -173,6 +182,19 @@ def _parse_observed_timestamp(
     return dt.astimezone(timezone.utc)
 
 
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Compute great-circle distance in kilometers between two WGS84 coordinates."""
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lam = math.radians(lng2 - lng1)
+    a = (
+        math.sin(d_phi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lam / 2.0) ** 2
+    )
+    return 2.0 * _EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(a)))
+
+
 def parse_open_meteo_payload(
     payload: Any,
     *,
@@ -180,8 +202,9 @@ def parse_open_meteo_payload(
     requested_lng: float,
     fetched_at: datetime,
     max_stale_minutes: int,
+    max_coordinate_drift_km: float = OPEN_METEO_MAX_COORDINATE_DRIFT_KM,
 ) -> WeatherFetchResult:
-    """Validate Open-Meteo JSON payload, bounds, and timestamp freshness."""
+    """Validate Open-Meteo JSON payload, returned coordinates, bounds, and freshness."""
     if not isinstance(payload, dict):
         return WeatherFetchResult(
             status="malformed_response",
@@ -224,21 +247,17 @@ def parse_open_meteo_payload(
             current.get("time"),
             payload.get("utc_offset_seconds", 0),
         )
-        resp_lat = payload.get("latitude", requested_lat)
-        resp_lng = payload.get("longitude", requested_lng)
-        lat_val = (
-            float(resp_lat)
-            if isinstance(resp_lat, (int, float))
-            and not isinstance(resp_lat, bool)
-            and math.isfinite(resp_lat)
-            else requested_lat
+        lat_val = _parse_finite_float(
+            payload.get("latitude"),
+            field_name="latitude",
+            lo=-90.0,
+            hi=90.0,
         )
-        lng_val = (
-            float(resp_lng)
-            if isinstance(resp_lng, (int, float))
-            and not isinstance(resp_lng, bool)
-            and math.isfinite(resp_lng)
-            else requested_lng
+        lng_val = _parse_finite_float(
+            payload.get("longitude"),
+            field_name="longitude",
+            lo=-180.0,
+            hi=180.0,
         )
     except ValueError as exc:
         return WeatherFetchResult(
@@ -247,6 +266,21 @@ def parse_open_meteo_payload(
             latitude=requested_lat,
             longitude=requested_lng,
             detail=str(exc),
+        )
+
+    drift_km = _haversine_km(requested_lat, requested_lng, lat_val, lng_val)
+    if drift_km > max_coordinate_drift_km:
+        return WeatherFetchResult(
+            status="coordinate_mismatch",
+            coordinate_source="lot_coordinates",
+            latitude=requested_lat,
+            longitude=requested_lng,
+            observation=None,
+            detail=(
+                f"Open-Meteo returned coordinates ({lat_val:.5f}, {lng_val:.5f}) are "
+                f"{drift_km:.1f} km from requested ({requested_lat:.5f}, {requested_lng:.5f}), "
+                f"exceeding {max_coordinate_drift_km:.1f} km weather-grid tolerance."
+            ),
         )
 
     tz_label = str(payload.get("timezone_abbreviation") or payload.get("timezone") or "UTC")

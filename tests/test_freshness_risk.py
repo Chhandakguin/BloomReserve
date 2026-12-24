@@ -259,12 +259,14 @@ def test_open_meteo_payload_validation_and_staleness() -> None:
     # Stale timestamp (4 hours old > 180 min) -> stale_weather while preserving observed_at
     stale_res = parse_open_meteo_payload(
         {
+            "latitude": 26.54,
+            "longitude": 88.72,
             "current": {
                 "time": "2026-12-24T08:30:00Z",
                 "temperature_2m": 24.0,
                 "relative_humidity_2m": 60,
                 "precipitation": 0.0,
-            }
+            },
         },
         requested_lat=26.54,
         requested_lng=88.72,
@@ -281,10 +283,10 @@ def test_open_meteo_payload_validation_and_staleness() -> None:
     for bad_payload in [
         [],
         {},
-        {"current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": True, "relative_humidity_2m": 60, "precipitation": 0}},
-        {"current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": 22.0, "relative_humidity_2m": 150, "precipitation": 0}},
-        {"current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": 22.0, "relative_humidity_2m": 60, "precipitation": -0.5}},
-        {"current": {"time": "not-a-timestamp", "temperature_2m": 22.0, "relative_humidity_2m": 60, "precipitation": 0}},
+        {"latitude": 26.54, "longitude": 88.72, "current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": True, "relative_humidity_2m": 60, "precipitation": 0}},
+        {"latitude": 26.54, "longitude": 88.72, "current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": 22.0, "relative_humidity_2m": 150, "precipitation": 0}},
+        {"latitude": 26.54, "longitude": 88.72, "current": {"time": "2026-12-24T12:45:00Z", "temperature_2m": 22.0, "relative_humidity_2m": 60, "precipitation": -0.5}},
+        {"latitude": 26.54, "longitude": 88.72, "current": {"time": "not-a-timestamp", "temperature_2m": 22.0, "relative_humidity_2m": 60, "precipitation": 0}},
     ]:
         bad_res = parse_open_meteo_payload(
             bad_payload,
@@ -294,6 +296,100 @@ def test_open_meteo_payload_validation_and_staleness() -> None:
             max_stale_minutes=180,
         )
         assert bad_res.status == "malformed_response"
+
+
+def test_p2_05_open_meteo_coordinate_grid_tolerance_mismatch_and_invalid_coords() -> None:
+    """P2-05 regression: validate returned Open-Meteo coordinates against requested coordinates."""
+    now = datetime(2026, 12, 24, 13, 0, 0, tzinfo=timezone.utc)
+    valid_current = {
+        "time": "2026-12-24T12:45:00Z",
+        "temperature_2m": 21.5,
+        "relative_humidity_2m": 64.0,
+        "precipitation": 0.0,
+    }
+
+    # 1. Nearby valid Open-Meteo grid-snapped coordinates (~1.15 km real Jalpaiguri snap & ~25 km cell snap) -> ok
+    for near_lat, near_lng in ((26.53778, 88.71004), (26.75, 88.80)):
+        ok_res = parse_open_meteo_payload(
+            {"latitude": near_lat, "longitude": near_lng, "current": valid_current},
+            requested_lat=26.543,
+            requested_lng=88.720,
+            fetched_at=now,
+            max_stale_minutes=180,
+        )
+        assert ok_res.status == "ok"
+        assert ok_res.observation is not None
+
+    # 2. Geographically mismatched responses (Kolkata ~440 km, London ~7900 km, or 0.6° ~67 km away)
+    #    must be rejected as unavailable weather evidence (`coordinate_mismatch`) -> FreshnessRisk.UNCERTAIN!
+    vision_fresh = VisionAssessment(
+        vision_gate1_is_flower=True,
+        vision_gate2_clarity=VisionClarity.SUFFICIENT,
+        observed_condition=ObservedCondition.FRESH,
+        detected_flower_type=FlowerType.MARIGOLD,
+        flower_name_bn="গাঁদা ফুল",
+        lot_flower_mismatch=False,
+        visual_notes_en="Fresh blooms.",
+        visual_notes_bn="সতেজ ফুল।",
+        abstained=False,
+        abstention_reason=None,
+        sanitized_cues=["bright_petals"],
+        provider_model="qwen/qwen3.8-27b",
+        provider_latency_ms=10.0,
+    )
+    for far_lat, far_lng in ((22.572, 88.363), (51.507, -0.128), (27.15, 88.720)):
+        mismatch_res = parse_open_meteo_payload(
+            {"latitude": far_lat, "longitude": far_lng, "current": valid_current},
+            requested_lat=26.543,
+            requested_lng=88.720,
+            fetched_at=now,
+            max_stale_minutes=180,
+        )
+        assert mismatch_res.status == "coordinate_mismatch"
+        assert mismatch_res.observation is None
+
+        risk = assess_freshness_risk(
+            flower_type=FlowerType.MARIGOLD,
+            storage_condition=StorageCondition.REFRIGERATED,
+            vision=vision_fresh,
+            weather_result=mismatch_res,
+        )
+        assert risk.freshness_risk == FreshnessRisk.UNCERTAIN
+        assert risk.weather_temp_c is None
+        assert risk.weather_humidity_pct is None
+        assert risk.weather_rain_mm is None
+
+    # 3. Missing, non-numeric, boolean, non-finite, or out-of-range returned coordinates -> malformed_response
+    for bad_coords in (
+        {},  # missing latitude and longitude
+        {"latitude": 26.54},  # missing longitude
+        {"latitude": None, "longitude": 88.72},
+        {"latitude": True, "longitude": 88.72},
+        {"latitude": "26.54", "longitude": 88.72},
+        {"latitude": 95.0, "longitude": 88.72},
+        {"latitude": -91.0, "longitude": 88.72},
+        {"latitude": 26.54, "longitude": 181.0},
+        {"latitude": 26.54, "longitude": -181.0},
+        {"latitude": float("nan"), "longitude": 88.72},
+        {"latitude": 26.54, "longitude": float("inf")},
+    ):
+        bad_res = parse_open_meteo_payload(
+            {**bad_coords, "current": valid_current},
+            requested_lat=26.543,
+            requested_lng=88.720,
+            fetched_at=now,
+            max_stale_minutes=180,
+        )
+        assert bad_res.status == "malformed_response"
+        assert bad_res.observation is None
+        risk_bad = assess_freshness_risk(
+            flower_type=FlowerType.MARIGOLD,
+            storage_condition=StorageCondition.SHADED,
+            vision=vision_fresh,
+            weather_result=bad_res,
+        )
+        assert risk_bad.freshness_risk == FreshnessRisk.UNCERTAIN
+        assert risk_bad.weather_temp_c is None
 
 
 def test_open_meteo_http_client_handles_timeouts_and_http_errors(
