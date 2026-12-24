@@ -225,7 +225,23 @@ export function renderVoice(state) {
 
         <label class="flex flex-col gap-1">
           <span class="font-label text-label-sm text-on-surface font-medium">${esc(d.district)} *</span>
-          <input name="district" type="text" required ${lockAttr} value="${esc(f.district)}" placeholder="Panskura / Jalpaiguri" class="w-full">
+          <input name="district" type="text" required ${lockAttr} list="known-districts" value="${esc(f.district)}" placeholder="Panskura / Jalpaiguri" class="w-full">
+          <datalist id="known-districts">
+            <option value="Panskura"></option>
+            <option value="Kolaghat"></option>
+            <option value="Purba Medinipur"></option>
+            <option value="Paschim Medinipur"></option>
+            <option value="Jalpaiguri"></option>
+            <option value="Kalimpong"></option>
+            <option value="Howrah"></option>
+            <option value="Nadia"></option>
+            <option value="Ranaghat"></option>
+            <option value="Kolkata"></option>
+            <option value="Siliguri"></option>
+            <option value="Malda"></option>
+            <option value="Murshidabad"></option>
+          </datalist>
+          <span class="font-label text-label-sm text-on-surface-variant">${esc(d.districtWeatherHint)}</span>
         </label>
 
         <label class="flex flex-col gap-1">

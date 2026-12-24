@@ -7,9 +7,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getDict } from "../src/js/i18n.js";
+import { getDict, tWeatherStatus } from "../src/js/i18n.js";
 import { renderInfoPage } from "../src/js/views/info.js";
 import { renderSettings } from "../src/js/views/settings.js";
+import { renderVoice } from "../src/js/views/voice.js";
 import { renderWelcome } from "../src/js/views/welcome.js";
 
 test("Phase A: Welcome & Settings expose persistent How It Works and How to Use in EN, BN, HI with Santali preview notice", () => {
@@ -52,4 +53,37 @@ test("Phase B: Responsive desktop shell supports up to 1440px with desktop sideb
   assert.ok(appSrc.includes('<aside class="hidden lg:flex'), "Sidebar navigation shown on desktop");
   assert.ok(appSrc.includes('class="lg:hidden fixed bottom-0'), "Fixed bottom navigation restricted to mobile/tablet");
   assert.ok(cssSrc.includes("@media (min-width: 1024px)"), "Desktop media query resets bottom-nav scroll offset");
+});
+
+test("Phase C: Voice district datalist includes supported Open-Meteo districts and exact backend WeatherStatus codes localize cleanly", () => {
+  const voiceHtml = renderVoice({
+    lang: "en",
+    speechLang: "en",
+    session: { workspace_id: "ws-w", role: "farmer", mode: "demo" },
+    harvestForm: { client_request_id: "u1", flower_type: "marigold", total_kg: "", storage_condition: "shaded", district: "", min_acceptable_price_per_kg: "", fallback_net_per_kg: "0.00" },
+    voiceRecording: false,
+    voiceSeconds: 0,
+    busy: {},
+    errors: {},
+    notices: {},
+  });
+  assert.ok(voiceHtml.includes('list="known-districts"') && voiceHtml.includes('<option value="Panskura">') && voiceHtml.includes('<option value="Jalpaiguri">'));
+
+  const backendStatuses = [
+    "ok",
+    "skipped_vision_abstained",
+    "unavailable_no_location",
+    "unavailable_provider_error",
+    "malformed_response",
+    "coordinate_mismatch",
+    "stale_weather",
+  ];
+  for (const lang of ["en", "bn", "hi"]) {
+    const generic = getDict(lang).weatherUnavailableGeneric;
+    for (const st of backendStatuses) {
+      const msg = tWeatherStatus(lang, st);
+      assert.ok(msg && !msg.includes(st), `${lang}/${st}: localized without raw code`);
+      assert.notEqual(msg, generic, `${lang}/${st}: maps to specific localized diagnostic`);
+    }
+  }
 });
