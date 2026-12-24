@@ -6,6 +6,9 @@
 *.key
 *.secret
 
+# Private local project documentation (never commit or push)
+/private_docs/
+
 # Python bytecode & caches
 __pycache__/
 *.py[cod]
