@@ -141,11 +141,68 @@ export function pendingRecoveryStatus(state, prop) {
 }
 
 // Suppress contradictory active financial claims whenever status is terminal-reported,
-// client-expired, or locked in an unresolved reconciliation state (Invariant 5).
+// client-expired, decision-unresolved, or locked in an unresolved reconciliation state (A2/A3).
 export function shouldSuppressActiveFinancialClaims(state, prop) {
   if (!prop) return true;
   if (pendingRecoveryStatus(state, prop)) return true;
   if (isHistoricalProposalStatus(prop.status)) return true;
-  if (state.proposalUnresolvedLocked) return true;
+  if (state.decisionUnresolved || state.proposalUnresolvedLocked) return true;
   return false;
+}
+
+/**
+ * Centralized rendering and action-availability policy (A3).
+ * Shared across Home, Audit, and audio/decision/recompute actions so all views
+ * enforce identical visibility and locking rules regardless of FSM phase.
+ */
+export function deriveRecoveryUiPolicy(state, lotId) {
+  const proposal = isProposalBoundToContext(state.activeProposal, state.session, lotId)
+    ? state.activeProposal
+    : null;
+  const reportedStatus = proposal ? pendingRecoveryStatus(state, proposal) : null;
+  const clientExpired = proposal ? isProposalClientExpired(proposal) : false;
+  const decisionUnresolved = Boolean(state.decisionUnresolved);
+  const busyRecovery = Boolean(state.busy && state.busy.recovery);
+  const busyDecision = Boolean(state.busy && state.busy.decision);
+  const busyRefresh = Boolean(state.busy && state.busy.proposalRefresh);
+  const busyTts = Boolean(state.busy && state.busy.tts);
+  const needsReconcile = Boolean(
+    state.proposalNeedsReconcile || busyRefresh || clientExpired || decisionUnresolved
+  );
+  const suppressFinancials = shouldSuppressActiveFinancialClaims(state, proposal);
+  const suppressDetails = Boolean(
+    reportedStatus || decisionUnresolved || state.proposalUnresolvedLocked
+  );
+  const isHistorical = Boolean(
+    proposal && (suppressFinancials || isHistoricalProposalStatus(proposal.status))
+  );
+  const canDecide = isProposalActionable(proposal, state.session, lotId, {
+    needsReconcile: needsReconcile || decisionUnresolved,
+    refreshing: busyRefresh,
+    decisionBusy: busyDecision,
+    recoveryBusy: busyRecovery,
+  });
+  const canRecompute = !busyRecovery && !busyDecision && !decisionUnresolved;
+  const canPlayAudio = Boolean(
+    proposal && !busyTts && !busyDecision && !needsReconcile && !decisionUnresolved
+  );
+  const canCheckStatus = Boolean(
+    proposal && !busyRefresh && !busyDecision && !busyRecovery
+  );
+
+  return {
+    proposal,
+    reportedStatus,
+    displayStatus: proposal ? reportedStatus || proposal.status : null,
+    clientExpired,
+    decisionUnresolved,
+    needsReconcile,
+    suppressFinancials,
+    suppressDetails,
+    isHistorical,
+    canDecide,
+    canRecompute,
+    canPlayAudio,
+    canCheckStatus,
+  };
 }

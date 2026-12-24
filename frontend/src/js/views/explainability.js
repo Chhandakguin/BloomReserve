@@ -8,24 +8,17 @@ import { getDict, tProposalStatus } from "../i18n.js";
 import { icons } from "../icons.js";
 import {
   classifyAllocationLabelKey,
+  deriveRecoveryUiPolicy,
   getAllocationFields,
-  pendingRecoveryStatus,
-  isHistoricalProposalStatus,
-  isProposalBoundToContext,
-  isProposalClientExpired,
   selectAuthoritativeExplanation,
-  shouldSuppressActiveFinancialClaims,
 } from "../recovery.js";
 
 export function renderExplainability(state) {
   const d = getDict(state.lang);
-  // P3-01: Never display a proposal belonging to another workspace or harvest lot.
-  const prop = isProposalBoundToContext(state.activeProposal, state.session, state.selectedLotId)
-    ? state.activeProposal
-    : null;
-  const reported = pendingRecoveryStatus(state, prop);
-  const suppressTrace = Boolean(reported || state.proposalUnresolvedLocked);
-  const trace = prop && !suppressTrace ? state.activeProposalTrace || prop.trace || null : null;
+  // A3: Centralized rendering & suppression policy shared with Home.
+  const policy = deriveRecoveryUiPolicy(state, state.selectedLotId);
+  const prop = policy.proposal;
+  const trace = prop && !policy.suppressDetails ? state.activeProposalTrace || prop.trace || null : null;
 
   return `<div class="flex flex-col gap-6">
     <header class="flex items-center justify-between gap-2 border-b border-outline/20 pb-3">
@@ -53,41 +46,43 @@ export function renderExplainability(state) {
              <p class="font-body text-body-md text-on-surface">${esc(state.busy.proposalRefresh ? d.reconcilingStatus : d.noProposalYet)}</p>
              <button type="button" data-action="nav" data-route="home" class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md">${esc(d.openHome)}</button>
            </section>`
-        : renderAuditBody(state, prop, trace, d, reported)
+        : renderAuditBody(state, prop, trace, d, policy)
     }
   </div>`;
 }
 
-function renderAuditBody(state, prop, trace, d, reported) {
+function renderAuditBody(state, prop, trace, d, policy) {
   const isPlaying = state.audioPlayingId === prop.id;
-  const suppressFinancials = shouldSuppressActiveFinancialClaims(state, prop);
-  const suppressDetails = Boolean(reported || state.proposalUnresolvedLocked);
-  const allocs = !suppressDetails && Array.isArray(prop.allocations_json) ? prop.allocations_json : [];
-  const isHistorical = suppressFinancials || isHistoricalProposalStatus(prop.status);
-  const clientExpired = isProposalClientExpired(prop);
-  const needsReconcile = Boolean(
-    state.proposalNeedsReconcile || state.busy.proposalRefresh || clientExpired
-  );
-  const explanation = suppressDetails ? null : selectAuthoritativeExplanation(
-    prop,
-    state.lang,
-    state.authoritativeTts,
-    { allowStatusOverride: needsReconcile }
-  );
+  const allocs = !policy.suppressDetails && Array.isArray(prop.allocations_json) ? prop.allocations_json : [];
+  const explanation = policy.suppressDetails
+    ? null
+    : selectAuthoritativeExplanation(
+        prop,
+        state.lang,
+        state.authoritativeTts,
+        { allowStatusOverride: policy.needsReconcile }
+      );
+  const reconcileBannerText = policy.decisionUnresolved
+    ? d.decisionUncertainGuidance
+    : policy.clientExpired
+      ? d.proposalExpiredNotice
+      : state.busy.proposalRefresh
+        ? d.reconcilingStatus
+        : d.reconcileFailed;
 
   return `<section class="rounded-xl bg-surface-container p-5 flex flex-col gap-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <span class="font-label text-label-md font-semibold text-on-surface">${esc(d.statusLabel)}</span>
-      <span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(reported || prop.status)}">
-        ${esc(tProposalStatus(state.lang, reported || prop.status))}
+      <span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(policy.displayStatus)}">
+        ${esc(tProposalStatus(state.lang, policy.displayStatus))}
       </span>
     </div>
 
     ${
-      needsReconcile
+      policy.needsReconcile
         ? `<div role="status" class="rounded-md bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 flex flex-wrap items-center justify-between gap-2 font-label text-label-sm">
-             <span>${esc(clientExpired ? d.proposalExpiredNotice : state.busy.proposalRefresh ? d.reconcilingStatus : d.reconcileFailed)}</span>
-             <button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${state.busy.proposalRefresh || state.busy.decision ? "disabled" : ""}
+             <span>${esc(reconcileBannerText)}</span>
+             <button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${policy.canCheckStatus ? "" : "disabled"}
                class="min-h-[48px] px-3 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">
                ${esc(d.refreshStatus)}
              </button>
@@ -99,16 +94,16 @@ function renderAuditBody(state, prop, trace, d, reported) {
       <h2 class="font-headline text-title-md text-primary">${esc(d.spokenTextTitle)}</h2>
       <p class="font-body text-body-md text-on-surface leading-relaxed">${esc(explanation || d.unavailable)}</p>
       <div class="flex flex-wrap gap-2 pt-2">
-        <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="bn-IN" ${state.busy.tts || state.busy.decision || needsReconcile ? "disabled" : ""}
+        <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="bn-IN" ${policy.canPlayAudio ? "" : "disabled"}
           class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-sm inline-flex items-center gap-1.5">
           ${state.busy.tts ? icons.spinner("w-4 h-4 animate-spin") : isPlaying ? icons.stop("w-4 h-4") : icons.speaker("w-4 h-4")}
           <span>${esc(isPlaying ? d.stopAudio : d.listenBn)}</span>
         </button>
-        <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="hi-IN" ${state.busy.tts || state.busy.decision || needsReconcile ? "disabled" : ""}
+        <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="hi-IN" ${policy.canPlayAudio ? "" : "disabled"}
           class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
           ${icons.speaker("w-4 h-4")}<span>${esc(d.listenHi)}</span>
         </button>
-        <button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${state.busy.proposalRefresh || state.busy.decision ? "disabled" : ""}
+        <button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${policy.canCheckStatus ? "" : "disabled"}
           class="min-h-[48px] px-4 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
           ${state.busy.proposalRefresh ? icons.spinner("w-4 h-4 animate-spin") : ""}
           <span>${esc(d.refreshStatus)}</span>
@@ -126,11 +121,11 @@ function renderAuditBody(state, prop, trace, d, reported) {
     <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-on-surface">${esc(d.mathTitle)}</h2>
     <div class="rounded-lg bg-surface p-4 flex flex-col gap-2 font-label text-label-sm text-on-surface">
       ${
-        isHistorical
+        policy.isHistorical
           ? `<div role="status" class="rounded-md bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-2.5">
                ${esc(d.historicalNotice)}
              </div>
-             <div class="flex justify-between"><span>${esc(d.historicalNetRef)}</span><span class="tabular-nums">${esc(fmtInr(prop.total_net_inr))}</span></div>
+             ${policy.suppressDetails ? "" : `<div class="flex justify-between"><span>${esc(d.historicalNetRef)}</span><span class="tabular-nums">${esc(fmtInr(prop.total_net_inr))}</span></div>`}
              <span class="text-on-surface-variant pt-1">${esc(d.expiresLabel)}: ${esc(fmtTime(prop.expires_at))}</span>`
           : `<div class="flex justify-between"><span>${esc(d.confirmedPlatform)}</span><span class="font-semibold text-risk-low tabular-nums">${esc(fmtInr(prop.confirmed_revenue_inr))}</span></div>
              <div class="flex justify-between"><span>${esc(d.projectedStanding)}</span><span class="font-semibold text-primary tabular-nums">${esc(fmtInr(prop.projected_standing_net_inr))}</span></div>
@@ -149,7 +144,7 @@ function renderAuditBody(state, prop, trace, d, reported) {
     <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-on-surface">${esc(d.allocationsTitle)} (${allocs.length})</h2>
     ${
       allocs.length === 0
-        ? `<p class="font-label text-label-sm text-on-surface">${esc(tProposalStatus(state.lang, reported || prop.status))}</p>`
+        ? `<p class="font-label text-label-sm text-on-surface">${esc(tProposalStatus(state.lang, policy.displayStatus))}</p>`
         : `<div class="flex flex-col gap-2">
              ${allocs
                .map((a) => {
@@ -164,7 +159,7 @@ function renderAuditBody(state, prop, trace, d, reported) {
                      <span class="text-on-surface-variant">${esc(d[labelKey] || labelKey)}</span>
                    </div>
                    <div class="text-right tabular-nums">
-                     <span class="font-semibold ${isHistorical ? "text-on-surface-variant" : "text-primary"} block">${esc(qtyText)} @ ${esc(priceText)}</span>
+                     <span class="font-semibold ${policy.isHistorical ? "text-on-surface-variant" : "text-primary"} block">${esc(qtyText)} @ ${esc(priceText)}</span>
                      <span class="text-on-surface-variant">${esc(d.netLabel)} ${esc(netText)}</span>
                    </div>
                  </div>`;
@@ -173,7 +168,7 @@ function renderAuditBody(state, prop, trace, d, reported) {
            </div>`
     }
 
-    ${suppressDetails ? "" : `<details class="rounded-lg bg-surface p-3 mt-1">
+    ${policy.suppressDetails ? "" : `<details class="rounded-lg bg-surface p-3 mt-1">
       <summary class="font-label text-label-sm font-semibold text-on-surface cursor-pointer min-h-[48px] flex items-center">${esc(d.traceTitle)}</summary>
       <pre class="mt-2 text-xs overflow-x-auto text-on-surface-variant whitespace-pre-wrap break-words">${esc(
         JSON.stringify(trace || { proposal_id: prop.id, unallocated_kg: prop.unallocated_kg, allocations: allocs }, null, 2)

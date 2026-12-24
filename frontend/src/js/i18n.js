@@ -114,7 +114,9 @@ const EN = {
     "Checking latest proposal status from server — approval controls remain disabled until reconciled.",
   reconcileFailed:
     "Could not refresh authoritative proposal status. Decision controls remain disabled until reconciled.",
-  refreshStatus: "Refresh Status",
+  decisionUncertainGuidance:
+    "Your previous approval/rejection outcome is still uncertain — the server may still be processing it. Do not repeat it; tap Check Status to verify the final result.",
+  refreshStatus: "Check Status",
   ttsStatusMismatchNotice:
     "Server returned a newer proposal status during audio explanation. Reconciling authoritative proposal state…",
   proposalExpiredNotice:
@@ -381,7 +383,9 @@ const BN = {
     "সার্ভার থেকে প্রস্তাবের সর্বশেষ অবস্থা যাচাই হচ্ছে — নিশ্চিত না হওয়া পর্যন্ত অনুমোদন বন্ধ রাখা হয়েছে।",
   reconcileFailed:
     "সার্ভার থেকে সর্বশেষ অবস্থা আনা যায়নি। যাচাই সম্পন্ন না হওয়া পর্যন্ত সিদ্ধান্ত বোতাম বন্ধ থাকবে।",
-  refreshStatus: "অবস্থা রিফ্রেশ করুন",
+  decisionUncertainGuidance:
+    "আপনার আগের অনুমোদন/প্রত্যাখ্যানের ফলাফল এখনো অনিশ্চিত — সার্ভার এটি প্রক্রিয়া করে থাকতে পারে। আবার চেষ্টা করবেন না; সর্বশেষ অবস্থা জানতে অবস্থা যাচাই করুন চাপুন।",
+  refreshStatus: "অবস্থা যাচাই করুন",
   ttsStatusMismatchNotice:
     "অডিও ব্যাখ্যার সময় সার্ভারে প্রস্তাবের নতুন অবস্থা পাওয়া গেছে। তথ্য মিলিয়ে নেওয়া হচ্ছে…",
   proposalExpiredNotice:

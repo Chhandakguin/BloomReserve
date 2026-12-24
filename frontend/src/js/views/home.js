@@ -13,22 +13,14 @@ import {
 import { getDict, tFlower, tProposalStatus, tRisk } from "../i18n.js";
 import { icons } from "../icons.js";
 import {
-  pendingRecoveryStatus,
-  isHistoricalProposalStatus,
-  isProposalActionable,
-  isProposalBoundToContext,
-  isProposalClientExpired,
+  deriveRecoveryUiPolicy,
   selectAuthoritativeExplanation,
-  shouldSuppressActiveFinancialClaims,
 } from "../recovery.js";
 
 function renderRecoveryPanel(state, lot, d) {
-  // P3-01: Never display or act on a proposal that is not bound to the verified
-  // farmer workspace AND the currently selected harvest lot.
-  const prop = isProposalBoundToContext(state.activeProposal, state.session, lot.id)
-    ? state.activeProposal
-    : null;
-  const reported = pendingRecoveryStatus(state, prop);
+  // A3: Derive all visibility & action-availability from the shared recovery policy.
+  const policy = deriveRecoveryUiPolicy(state, lot.id);
+  const prop = policy.proposal;
   const busyRec = Boolean(state.busy.recovery);
   const busyRefresh = Boolean(state.busy.proposalRefresh);
   const errRec = state.errors.recovery;
@@ -38,8 +30,8 @@ function renderRecoveryPanel(state, lot, d) {
       <h2 class="${state.lang === "en" ? "font-display" : "font-headline"} text-title-lg text-on-surface">${esc(d.recoveryTitle)}</h2>
       ${
         prop
-          ? `<span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(reported || prop.status)}">
-               ${esc(tProposalStatus(state.lang, reported || prop.status))}
+          ? `<span class="px-3 py-1 rounded-full font-label text-label-sm font-semibold ${proposalBadgeClass(policy.displayStatus)}">
+               ${esc(tProposalStatus(state.lang, policy.displayStatus))}
              </span>`
           : ""
       }
@@ -64,12 +56,12 @@ function renderRecoveryPanel(state, lot, d) {
       !prop
         ? `<div class="rounded-lg bg-surface p-4 flex flex-col gap-3">
              <p class="font-body text-body-md text-on-surface">${esc(d.noProposalYet)}</p>
-             <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${busyRec ? "disabled" : ""}
+             <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${policy.canRecompute ? "" : "disabled"}
                class="min-h-[48px] px-5 rounded-md bg-primary text-on-primary font-label text-label-md inline-flex items-center justify-center gap-2 self-start disabled:opacity-60">
                <span>${esc(d.runRecovery)}</span>
              </button>
            </div>`
-        : renderProposalBody(state, prop, lot, d, reported)
+        : renderProposalBody(state, prop, lot, d, policy)
     }
 
     <div class="flex flex-wrap gap-2">
@@ -80,8 +72,8 @@ function renderRecoveryPanel(state, lot, d) {
                <span>${esc(d.viewAudit)}</span>${icons.arrowRight("w-4 h-4")}
              </button>
              ${
-               state.proposalNeedsReconcile || busyRefresh
-                 ? `<button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${busyRefresh ? "disabled" : ""}
+               policy.needsReconcile || policy.decisionUnresolved || busyRefresh
+                 ? `<button type="button" data-action="refresh-proposal" data-proposal-id="${esc(prop.id)}" ${policy.canCheckStatus ? "" : "disabled"}
                       class="min-h-[48px] px-4 rounded-md bg-surface border border-risk-uncertain text-on-surface font-label text-label-md inline-flex items-center gap-2 disabled:opacity-60">
                       ${busyRefresh ? icons.spinner("w-4 h-4 animate-spin") : ""}
                       <span>${esc(d.refreshStatus)}</span>
@@ -90,47 +82,44 @@ function renderRecoveryPanel(state, lot, d) {
              }`
           : ""
       }
-      <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${busyRec ? "disabled" : ""}
-        class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center">
+      <button type="button" data-action="propose-recovery" data-lot-id="${esc(lot.id)}" ${policy.canRecompute ? "" : "disabled"}
+        class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-md inline-flex items-center justify-center disabled:opacity-60">
         ${esc(d.recomputePlan)}
       </button>
     </div>
   </section>`;
 }
 
-function renderProposalBody(state, prop, lot, d, reported) {
-  const suppressFinancials = shouldSuppressActiveFinancialClaims(state, prop);
-  const isHistorical = suppressFinancials || isHistoricalProposalStatus(prop.status);
-  const clientExpired = isProposalClientExpired(prop);
-  const needsReconcile = Boolean(
-    state.proposalNeedsReconcile || state.busy.proposalRefresh || clientExpired
-  );
-  const explanationText = reported || state.proposalUnresolvedLocked ? null : selectAuthoritativeExplanation(
-    prop,
-    state.lang,
-    state.authoritativeTts,
-    { allowStatusOverride: needsReconcile }
-  );
+function renderProposalBody(state, prop, lot, d, policy) {
+  const explanationText = policy.suppressDetails
+    ? null
+    : selectAuthoritativeExplanation(
+        prop,
+        state.lang,
+        state.authoritativeTts,
+        { allowStatusOverride: policy.needsReconcile }
+      );
   const showDecisionControls = prop.status === "awaiting_farmer_approval";
-  const canDecide = isProposalActionable(prop, state.session, lot.id, {
-    needsReconcile: state.proposalNeedsReconcile,
-    refreshing: Boolean(state.busy.proposalRefresh),
-    decisionBusy: Boolean(state.busy.decision),
-    recoveryBusy: Boolean(state.busy.recovery),
-  });
   const isPlaying = state.audioPlayingId === prop.id;
+  const reconcileBannerText = policy.decisionUnresolved
+    ? d.decisionUncertainGuidance
+    : policy.clientExpired
+      ? d.proposalExpiredNotice
+      : state.busy.proposalRefresh
+        ? d.reconcilingStatus
+        : d.reconcileFailed;
 
   return `<div class="rounded-lg bg-surface p-4 flex flex-col gap-3">
     ${
-      needsReconcile
+      policy.needsReconcile
         ? `<div role="status" class="rounded-md bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-2.5 font-label text-label-sm">
-             ${esc(clientExpired ? d.proposalExpiredNotice : state.busy.proposalRefresh ? d.reconcilingStatus : d.reconcileFailed)}
+             ${esc(reconcileBannerText)}
            </div>`
         : ""
     }
 
     ${
-      isHistorical
+      policy.isHistorical
         ? `<div role="status" class="rounded-md bg-risk-uncertain-container text-on-risk-uncertain-container border border-risk-uncertain p-3 font-label text-label-sm">
              ${esc(d.historicalNotice)}
            </div>`
@@ -161,10 +150,10 @@ function renderProposalBody(state, prop, lot, d, reported) {
 
     ${explanationText ? `<p class="font-body text-body-md text-on-surface leading-relaxed">${esc(explanationText)}</p>` : ""}
 
-    ${isHistorical ? "" : `<span class="font-label text-label-sm text-on-surface-variant">${esc(d.notPrepaid)}</span>`}
+    ${policy.isHistorical ? "" : `<span class="font-label text-label-sm text-on-surface-variant">${esc(d.notPrepaid)}</span>`}
 
     <div class="flex flex-wrap gap-2 pt-1">
-      <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="${state.lang === "hi" ? "hi-IN" : "bn-IN"}" ${state.busy.tts || state.busy.decision || needsReconcile ? "disabled" : ""}
+      <button type="button" data-action="play-tts" data-proposal-id="${esc(prop.id)}" data-tts-lang="${state.lang === "hi" ? "hi-IN" : "bn-IN"}" ${policy.canPlayAudio ? "" : "disabled"}
         class="min-h-[48px] px-3.5 rounded-md bg-surface-container border border-outline/30 text-on-surface font-label text-label-sm inline-flex items-center gap-1.5">
         ${state.busy.tts ? icons.spinner("w-4 h-4 animate-spin") : isPlaying ? icons.stop("w-4 h-4") : icons.speaker("w-4 h-4")}
         <span>${esc(isPlaying ? d.stopAudio : state.lang === "hi" ? d.listenHi : d.listenBn)}</span>
@@ -180,12 +169,12 @@ function renderProposalBody(state, prop, lot, d, reported) {
     ${
       showDecisionControls
         ? `<div class="grid grid-cols-2 gap-2.5 pt-2">
-             <button type="button" data-action="approve-recovery" data-proposal-id="${esc(prop.id)}" ${canDecide ? "" : "disabled"}
+             <button type="button" data-action="approve-recovery" data-proposal-id="${esc(prop.id)}" ${policy.canDecide ? "" : "disabled"}
                class="min-h-[48px] px-4 rounded-md bg-primary text-on-primary font-label text-label-md inline-flex items-center justify-center gap-1.5 disabled:opacity-60">
                ${state.busy.decision ? icons.spinner("w-4 h-4 animate-spin") : ""}
                <span>${esc(state.busy.decision ? d.approving : d.approvePlan)}</span>
              </button>
-             <button type="button" data-action="reject-recovery" data-proposal-id="${esc(prop.id)}" ${canDecide ? "" : "disabled"}
+             <button type="button" data-action="reject-recovery" data-proposal-id="${esc(prop.id)}" ${policy.canDecide ? "" : "disabled"}
                class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/40 text-on-surface font-label text-label-md inline-flex items-center justify-center disabled:opacity-60">
                ${esc(d.rejectPlan)}
              </button>

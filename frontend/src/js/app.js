@@ -27,6 +27,7 @@ import {
   savePrefs,
 } from "./store.js";
 import {
+  deriveRecoveryUiPolicy,
   isProposalBoundToContext,
   isProposalClientExpired,
 } from "./recovery.js";
@@ -98,6 +99,7 @@ const state = {
   activeProposalTrace: null,
   proposalNeedsReconcile: false,
   proposalUnresolvedLocked: false,
+  decisionUnresolved: false,
   authoritativeTts: null,
   reportedTerminalStatus: null,
   audioPlayingId: null,
@@ -156,6 +158,7 @@ function syncActiveProposalView() {
     state.activeProposalTrace = null;
     state.proposalNeedsReconcile = false;
     state.proposalUnresolvedLocked = false;
+    state.decisionUnresolved = false;
     state.authoritativeTts = null;
     state.reportedTerminalStatus = null;
     state.ttsNotice = null;
@@ -175,6 +178,7 @@ function syncActiveProposalView() {
     state.activeProposalTrace = null;
     state.proposalNeedsReconcile = false;
     state.proposalUnresolvedLocked = false;
+    state.decisionUnresolved = false;
     state.authoritativeTts = null;
     state.reportedTerminalStatus = null;
     state.ttsNotice = null;
@@ -191,9 +195,11 @@ function syncActiveProposalView() {
   state.busy.decision = ent.phase === "mutating";
   state.busy.proposalRefresh = ent.phase === "reconciling";
   state.proposalUnresolvedLocked = ent.phase === "unresolved_locked";
+  state.decisionUnresolved = Boolean(ent.decisionUnresolved);
   state.proposalNeedsReconcile =
     ent.phase === "reconciling" ||
     ent.phase === "unresolved_locked" ||
+    Boolean(ent.decisionUnresolved) ||
     Boolean(ent.snapshot && isProposalClientExpired(ent.snapshot));
   state.errors.recovery = ent.lastError || fallbackLotErr;
   state.ttsNotice = ent.ttsNotice;
@@ -282,7 +288,7 @@ async function refreshProposalById(
 
   const started = recoveryStore.beginRefresh(wsId, targetLotId, proposalId, { reason });
   if (!started) return null;
-  const { seq } = started;
+  const { seq, lotGeneration } = started;
 
   const isCurrentlyViewing = () =>
     Boolean(
@@ -305,6 +311,8 @@ async function refreshProposalById(
     }
     const res = recoveryStore.completeRefreshSuccess(wsId, targetLotId, proposalId, seq, prop, {
       reconcileFailedMsg: d.reconcileFailed,
+      decisionUncertainMsg: d.decisionUncertainGuidance,
+      lotGeneration,
     });
     if (!res.applied) return null;
     if (res.mismatched) {
@@ -313,7 +321,7 @@ async function refreshProposalById(
       return null;
     }
     setLotError(wsId, targetLotId, null);
-    if (isCurrentlyViewing() && res.entity && res.entity.snapshot) {
+    if (isCurrentlyViewing() && res.entity && res.entity.snapshot && !res.stillUnresolved) {
       scheduleProposalExpiryWatch(res.entity.snapshot);
     }
     return res.entity ? res.entity.snapshot : null;
@@ -324,6 +332,7 @@ async function refreshProposalById(
     const errMsg = err.message || d.reconcileFailed;
     const res = recoveryStore.completeRefreshFailure(wsId, targetLotId, proposalId, seq, errMsg, {
       reason,
+      lotGeneration,
     });
     if (res.applied && res.clearedSnapshot) {
       setLotError(wsId, targetLotId, errMsg);
@@ -1004,15 +1013,16 @@ async function handleCancelOrder(orderId) {
 async function handleProposeRecovery(lotId) {
   const wsId = state.session && state.session.workspace_id;
   if (!state.session || state.session.role !== "farmer" || !wsId || !lotId) return;
-  if (recoveryStore.hasActiveMutationForLot(wsId, lotId)) return;
+  // A1/A2: Block recomputation while a decision is in flight OR remains unresolved.
+  if (recoveryStore.hasUnresolvedDecisionForLot(wsId, lotId)) return;
 
-  // P3-01: Clear previous lot's proposal ref in memory immediately and ignore superseded responses.
+  // P3-01/A1: Synchronously increment lot generation & clear previous lot ref before any async call.
   state.selectedLotId = lotId;
   setLotError(wsId, lotId, null);
   clearProposalExpiryTimer();
   invalidateProposalAudio();
-  const pSeq = recoveryStore.beginPropose(wsId, lotId);
-  if (pSeq === null) return;
+  const proposeHandle = recoveryStore.beginPropose(wsId, lotId);
+  if (proposeHandle === null) return;
   render();
 
   const isStillViewingLot = () =>
@@ -1026,7 +1036,7 @@ async function handleProposeRecovery(lotId) {
   try {
     const prop = await api.proposeRecovery(lotId);
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
-    const res = recoveryStore.completeProposeSuccess(wsId, lotId, pSeq, prop);
+    const res = recoveryStore.completeProposeSuccess(wsId, lotId, proposeHandle, prop);
     if (!res) return; // superseded by a newer propose on the same lot
     if (!res.ok) {
       setLotError(wsId, lotId, res.error);
@@ -1038,7 +1048,7 @@ async function handleProposeRecovery(lotId) {
     }
   } catch (err) {
     if (!state.session || String(state.session.workspace_id) !== String(wsId)) return;
-    const applied = recoveryStore.completeProposeFailure(wsId, lotId, pSeq, err.message);
+    const applied = recoveryStore.completeProposeFailure(wsId, lotId, proposeHandle, err.message);
     if (applied) {
       setLotError(wsId, lotId, err.message || "Could not compute recovery plan.");
     }
@@ -1171,13 +1181,9 @@ async function handlePlayTts(proposalId, language) {
     render();
     return;
   }
-  if (
-    ent.phase === "mutating" ||
-    ent.phase === "reconciling" ||
-    ent.phase === "unresolved_locked" ||
-    state.busy.tts ||
-    isProposalClientExpired(prop)
-  ) {
+  syncActiveProposalView();
+  const policy = deriveRecoveryUiPolicy(state, lotId);
+  if (!policy.canPlayAudio) {
     return;
   }
   if (state.audioPlayingId === proposalId) {

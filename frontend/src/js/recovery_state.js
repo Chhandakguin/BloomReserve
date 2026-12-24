@@ -58,6 +58,8 @@ export function createRecoveryStore() {
   const proposeSeqByLot = new Map();
   /** @type {Map<string, boolean>} */
   const proposingByLot = new Map();
+  /** @type {Map<string, number>} */
+  const lotGenerationByLot = new Map();
 
   let clock = 0;
   let refRevision = 0;
@@ -65,6 +67,18 @@ export function createRecoveryStore() {
   function nextTick() {
     clock += 1;
     return clock;
+  }
+
+  function getLotGeneration(wsId, lotId) {
+    if (!isSafeStorageKey(wsId) || !isSafeStorageKey(lotId)) return 0;
+    return lotGenerationByLot.get(lotKey(wsId, lotId)) || 0;
+  }
+
+  function bumpLotGeneration(wsId, lotId) {
+    const lKey = lotKey(wsId, lotId);
+    const next = (lotGenerationByLot.get(lKey) || 0) + 1;
+    lotGenerationByLot.set(lKey, next);
+    return next;
   }
 
   function matchesIdentity(proposal, wsId, lotId, proposalId = null) {
@@ -90,6 +104,7 @@ export function createRecoveryStore() {
         trace: trace || null,
         pendingDecision: null,
         decisionUnresolved: false,
+        unresolvedDecision: null,
         activeRefreshSeq: 0,
         lastAuthoritativeSuccessSeq: 0,
         terminalEvidence: null,
@@ -179,14 +194,22 @@ export function createRecoveryStore() {
     return Boolean(ent && ent.phase === "mutating");
   }
 
+  function hasUnresolvedDecisionForLot(wsId, lotId) {
+    const ent = getActiveEntityForLot(wsId, lotId);
+    return Boolean(ent && (ent.phase === "mutating" || ent.decisionUnresolved));
+  }
+
   function isProposingForLot(wsId, lotId) {
     return Boolean(proposingByLot.get(lotKey(wsId, lotId)));
   }
 
   function beginPropose(wsId, lotId) {
     if (!isSafeStorageKey(wsId) || !isSafeStorageKey(lotId)) return null;
-    if (hasActiveMutationForLot(wsId, lotId)) return null;
+    // A1/A2: Block recomputation while a decision is in flight OR remains unresolved.
+    if (hasUnresolvedDecisionForLot(wsId, lotId)) return null;
     const lKey = lotKey(wsId, lotId);
+    // Synchronously increment lot generation BEFORE any asynchronous operation.
+    const lotGeneration = bumpLotGeneration(wsId, lotId);
     const seq = (proposeSeqByLot.get(lKey) || 0) + 1;
     proposeSeqByLot.set(lKey, seq);
     proposingByLot.set(lKey, true);
@@ -194,12 +217,15 @@ export function createRecoveryStore() {
     // can never remain visible or actionable while recomputing or if recompute fails.
     lotRefs.delete(lKey);
     clearedLots.add(lKey);
-    return seq;
+    return { seq, lotGeneration };
   }
 
-  function completeProposeSuccess(wsId, lotId, seq, proposal) {
+  function completeProposeSuccess(wsId, lotId, seqOrHandle, proposal) {
     const lKey = lotKey(wsId, lotId);
+    const seq = typeof seqOrHandle === "object" && seqOrHandle !== null ? seqOrHandle.seq : seqOrHandle;
+    const expectedGen = typeof seqOrHandle === "object" && seqOrHandle !== null ? seqOrHandle.lotGeneration : null;
     if (proposeSeqByLot.get(lKey) !== seq) return null;
+    if (expectedGen !== null && getLotGeneration(wsId, lotId) !== expectedGen) return null;
     proposingByLot.set(lKey, false);
     if (!matchesIdentity(proposal, wsId, lotId)) {
       return { ok: false, error: "Server returned a proposal for a different harvest lot." };
@@ -210,6 +236,8 @@ export function createRecoveryStore() {
     ent.snapshot = proposal;
     ent.trace = trace;
     ent.pendingDecision = null;
+    ent.decisionUnresolved = false;
+    ent.unresolvedDecision = null;
     ent.terminalEvidence = null;
     ent.authoritativeTts = null;
     ent.lastError = null;
@@ -226,11 +254,14 @@ export function createRecoveryStore() {
     return { ok: true, entity: ent };
   }
 
-  function completeProposeFailure(wsId, lotId, seq, errorMessage) {
+  function completeProposeFailure(wsId, lotId, seqOrHandle, errorMessage) {
     const lKey = lotKey(wsId, lotId);
+    const seq = typeof seqOrHandle === "object" && seqOrHandle !== null ? seqOrHandle.seq : seqOrHandle;
+    const expectedGen = typeof seqOrHandle === "object" && seqOrHandle !== null ? seqOrHandle.lotGeneration : null;
     if (proposeSeqByLot.get(lKey) !== seq) return false;
+    if (expectedGen !== null && getLotGeneration(wsId, lotId) !== expectedGen) return false;
     proposingByLot.set(lKey, false);
-    // Keep lotRefs cleared so failed recomputation never resurrects old proposals.
+    // Preserve incremented generation and invalidated reference.
     lotRefs.delete(lKey);
     clearedLots.add(lKey);
     return true;
@@ -241,26 +272,48 @@ export function createRecoveryStore() {
       return null;
     }
     const ref = getLotRef(wsId, lotId);
-    // Only refresh the lot's current authoritative ref (or an existing entity being reconciled
-    // after a mutation/TTS for its original proposalId).
+    if (!ref || String(ref.proposalId) !== String(proposalId)) return null;
     const existing = getEntity(wsId, lotId, proposalId);
     if (existing && existing.phase === "mutating") return null;
     if (isProposingForLot(wsId, lotId)) return null;
-    if (!existing && (!ref || ref.proposalId !== proposalId)) return null;
 
-    const ent = ensureEntity(wsId, lotId, proposalId, ref && ref.proposalId === proposalId ? ref.trace : null);
+    const ent = ensureEntity(wsId, lotId, proposalId, ref.trace || null);
     const seq = nextTick();
+    const lotGeneration = getLotGeneration(wsId, lotId);
     ent.activeRefreshSeq = seq;
     if (ent.phase !== "terminal_verified") {
       ent.phase = "reconciling";
     }
-    if (reason !== "expired" && reason !== "tts_status_disagreement") {
+    // Starting a GET must NEVER clear ent.decisionUnresolved.
+    if (reason !== "expired" && reason !== "tts_status_disagreement" && !ent.decisionUnresolved) {
       ent.lastError = null;
     }
-    return { seq, entity: ent };
+    return {
+      seq,
+      workspaceId: wsId,
+      lotId,
+      proposalId,
+      lotGeneration,
+      entity: ent,
+    };
   }
 
-  function completeRefreshSuccess(wsId, lotId, proposalId, seq, proposal, { reconcileFailedMsg }) {
+  function completeRefreshSuccess(
+    wsId,
+    lotId,
+    proposalId,
+    seq,
+    proposal,
+    { reconcileFailedMsg, decisionUncertainMsg = null, lotGeneration = null } = {}
+  ) {
+    // A1: Generation & authoritative reference guards — absent ref can NEVER be recreated by an old read.
+    if (lotGeneration !== null && lotGeneration !== getLotGeneration(wsId, lotId)) {
+      return { applied: false, invalidated: true, entity: null };
+    }
+    const currentRef = getLotRef(wsId, lotId);
+    if (!currentRef || String(currentRef.proposalId) !== String(proposalId)) {
+      return { applied: false, invalidated: true, entity: null };
+    }
     const ent = getEntity(wsId, lotId, proposalId);
     if (!ent || ent.activeRefreshSeq !== seq) return { applied: false, entity: ent };
     if (ent.phase === "mutating") return { applied: false, entity: ent };
@@ -269,8 +322,10 @@ export function createRecoveryStore() {
       // Mismatched server response: fail closed without reversing an already-verified terminal outcome.
       if (ent.phase !== "terminal_verified") {
         ent.phase = "unresolved_locked";
-        ent.snapshot = null;
-        ent.trace = null;
+        if (!ent.decisionUnresolved) {
+          ent.snapshot = null;
+          ent.trace = null;
+        }
       }
       ent.lastError = "Blocked mismatched recovery proposal from server.";
       return { applied: true, mismatched: true, entity: ent };
@@ -281,7 +336,15 @@ export function createRecoveryStore() {
     if (ent.phase === "terminal_verified" && proposal.status === "awaiting_farmer_approval") {
       return { applied: true, ignoredStale: true, entity: ent };
     }
-    // 2. A late `awaiting_farmer_approval` read cannot clear unconfirmed terminal TTS evidence.
+    // 2. A2: If an ambiguous decision is unresolved and GET still returns awaiting_farmer_approval,
+    // remain unresolved because the original POST may still commit on the server.
+    if (ent.decisionUnresolved && proposal.status === "awaiting_farmer_approval") {
+      ent.snapshot = proposal;
+      ent.phase = "unresolved_locked";
+      ent.lastError = decisionUncertainMsg || reconcileFailedMsg;
+      return { applied: true, stillUnresolved: true, entity: ent };
+    }
+    // 3. A late `awaiting_farmer_approval` read cannot clear unconfirmed terminal TTS evidence.
     if (ent.terminalEvidence && proposal.status === "awaiting_farmer_approval") {
       ent.phase = "unresolved_locked";
       ent.lastError = reconcileFailedMsg;
@@ -290,11 +353,12 @@ export function createRecoveryStore() {
 
     // Newer authoritative read takes precedence over older terminal evidence.
     ent.snapshot = proposal;
-    ent.decisionUnresolved = false;
     ent.lastAuthoritativeSuccessSeq = nextTick();
     ent.lastError = null;
     if (isTerminalProposalStatus(proposal.status)) {
       ent.phase = "terminal_verified";
+      ent.decisionUnresolved = false;
+      ent.unresolvedDecision = null;
       ent.terminalEvidence = null;
       ent.ttsNotice = null;
     } else if (isProposalClientExpired(proposal)) {
@@ -302,18 +366,31 @@ export function createRecoveryStore() {
       ent.terminalEvidence = { status: "expired", text: null, language: null, source: "expiry" };
     } else {
       ent.phase = "ready";
+      ent.decisionUnresolved = false;
+      ent.unresolvedDecision = null;
       ent.terminalEvidence = null;
       ent.ttsNotice = null;
     }
-    // Keep authoritative lot ref synchronized if this is the active ref for the lot.
-    const currentRef = getLotRef(wsId, lotId);
-    if (!currentRef || currentRef.proposalId === proposalId) {
-      setLotRef(wsId, lotId, proposalId, ent.trace);
-    }
+    // Keep authoritative lot ref synchronized strictly for the matching current ref.
+    setLotRef(wsId, lotId, proposalId, ent.trace);
     return { applied: true, entity: ent };
   }
 
-  function completeRefreshFailure(wsId, lotId, proposalId, seq, errorMessage, { reason = "manual" } = {}) {
+  function completeRefreshFailure(
+    wsId,
+    lotId,
+    proposalId,
+    seq,
+    errorMessage,
+    { reason = "manual", lotGeneration = null } = {}
+  ) {
+    if (lotGeneration !== null && lotGeneration !== getLotGeneration(wsId, lotId)) {
+      return { applied: false, invalidated: true, entity: null };
+    }
+    const currentRef = getLotRef(wsId, lotId);
+    if (!currentRef || String(currentRef.proposalId) !== String(proposalId)) {
+      return { applied: false, invalidated: true, entity: null };
+    }
     const ent = getEntity(wsId, lotId, proposalId);
     if (!ent || ent.activeRefreshSeq !== seq) return { applied: false, entity: ent };
     if (ent.phase === "mutating") return { applied: false, entity: ent };
@@ -347,7 +424,7 @@ export function createRecoveryStore() {
     if (!ref || ref.proposalId !== proposalId) return null;
     const ent = getEntity(wsId, lotId, proposalId);
     if (!ent || !ent.snapshot) return null;
-    if (ent.phase !== "ready") return null;
+    if (ent.phase !== "ready" || ent.decisionUnresolved) return null;
     if (ent.snapshot.status !== "awaiting_farmer_approval") return null;
     if (ent.terminalEvidence || isProposalClientExpired(ent.snapshot)) return null;
     if (isProposingForLot(wsId, lotId)) return null;
@@ -370,12 +447,14 @@ export function createRecoveryStore() {
     if (!matchesIdentity(updatedProposal, wsId, lotId, proposalId) || updatedProposal.status !== expectedStatus) {
       ent.phase = "unresolved_locked";
       ent.decisionUnresolved = true;
+      ent.unresolvedDecision = { workspaceId: wsId, lotId, proposalId, kind };
       ent.pendingDecision = null;
       ent.lastError = reconcileFailedMsg;
       return { applied: true, needsReconcile: true, entity: ent };
     }
     ent.phase = "terminal_verified";
     ent.decisionUnresolved = false;
+    ent.unresolvedDecision = null;
     ent.pendingDecision = null;
     ent.snapshot = updatedProposal;
     ent.terminalEvidence = null;
@@ -395,8 +474,10 @@ export function createRecoveryStore() {
     if (!ent || !ent.pendingDecision || ent.pendingDecision.mutationSeq !== mutationSeq) {
       return { applied: false, entity: ent };
     }
+    const kind = ent.pendingDecision.kind;
     ent.phase = "unresolved_locked";
     ent.decisionUnresolved = true;
+    ent.unresolvedDecision = { workspaceId: wsId, lotId, proposalId, kind };
     ent.pendingDecision = null;
     ent.lastError = errorMessage;
     return { applied: true, entity: ent };
@@ -485,6 +566,9 @@ export function createRecoveryStore() {
     for (const k of Array.from(proposingByLot.keys())) {
       if (k.startsWith(prefix)) proposingByLot.delete(k);
     }
+    for (const k of Array.from(lotGenerationByLot.keys())) {
+      if (k.startsWith(prefix)) lotGenerationByLot.delete(k);
+    }
     removePersistedWorkspaceProposals(wsId);
   }
 
@@ -493,8 +577,10 @@ export function createRecoveryStore() {
     ensureEntity,
     setLotRef,
     getLotRef,
+    getLotGeneration,
     getActiveEntityForLot,
     hasActiveMutationForLot,
+    hasUnresolvedDecisionForLot,
     isProposingForLot,
     beginPropose,
     completeProposeSuccess,
