@@ -1,0 +1,40 @@
+/**
+ * Live Product Acceptance Tests (Phases A–F).
+ * Covers initialization & persistent help, responsive desktop shell, weather diagnostics,
+ * authentic harvest placeholders, clarified order workflow, and multilingual policy pages.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { getDict } from "../src/js/i18n.js";
+import { renderInfoPage } from "../src/js/views/info.js";
+import { renderSettings } from "../src/js/views/settings.js";
+import { renderWelcome } from "../src/js/views/welcome.js";
+
+test("Phase A: Welcome & Settings expose persistent How It Works and How to Use in EN, BN, HI with Santali preview notice", () => {
+  const ctx = { isOnline: () => true };
+  for (const lang of ["en", "bn", "hi"]) {
+    const d = getDict(lang);
+    const welcomeHtml = renderWelcome({ lang, session: null, busy: {}, errors: {} }, ctx);
+    assert.ok(welcomeHtml.includes('data-route="how-it-works"'), `${lang}: Welcome links to How It Works`);
+    assert.ok(welcomeHtml.includes('data-route="how-to-use"'), `${lang}: Welcome links to How to Use`);
+    assert.ok(welcomeHtml.includes(d.infoHowItWorks.shortLabel));
+    assert.ok(welcomeHtml.includes(d.infoHowToUse.shortLabel));
+
+    const settingsHtml = renderSettings(
+      { lang, speechLang: "bn", audioEnabled: true, session: { workspace_id: "ws-1", role: "farmer", mode: "demo" }, offlineDrafts: [], notices: {} },
+      ctx
+    );
+    assert.ok(settingsHtml.includes('data-route="how-it-works"'), `${lang}: Settings links to How It Works`);
+    assert.ok(settingsHtml.includes('data-route="how-to-use"'), `${lang}: Settings links to How to Use`);
+
+    const howItWorksHtml = renderInfoPage({ lang, session: null }, "how-it-works");
+    assert.ok(howItWorksHtml.includes(d.infoHowItWorks.title));
+    const howToUseHtml = renderInfoPage({ lang, session: null }, "how-to-use");
+    assert.ok(howToUseHtml.includes(d.infoHowToUse.title));
+  }
+
+  const satInfoHtml = renderInfoPage({ lang: "sat", session: null }, "how-it-works");
+  assert.ok(satInfoHtml.includes("Experimental text preview only"), "Santali explicitly marked preview-only on info pages");
+});

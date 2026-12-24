@@ -306,6 +306,53 @@ const EN = {
   checkSession: "Verify Session",
   skipToContent: "Skip to content",
   primaryNavLabel: "Primary navigation",
+  helpAndPoliciesTitle: "Help & Guides",
+  infoHowItWorks: {
+    shortLabel: "How It Works",
+    title: "How BloomReserve Works",
+    subtitle: "Predict spoilage risk, protect harvest inventory, and recover income after cancellations",
+    sections: [
+      {
+        heading: "1. Register Your Harvest (Voice or Form)",
+        body: "Speak in Bengali, Hindi, or English—or fill the form manually. Every voice extraction stays a draft until you review and explicitly save it.",
+      },
+      {
+        heading: "2. Flower Photo & Local Weather Risk",
+        body: "Upload a flower photo to check visible condition alongside outdoor district weather from Open-Meteo. Risk is shown qualitatively (Lower risk, Elevated risk, or Uncertain) without invented shelf-life hours.",
+      },
+      {
+        heading: "3. Standing Demand & Demo Orders",
+        body: "Platform buyers register standing demand inside the same isolated demo workspace. Confirmed platform orders reserve stock immediately, while private farmer reserve prices stay hidden from buyers.",
+      },
+      {
+        heading: "4. Autonomous Recovery With Farmer Approval",
+        body: "If an order is cancelled, the exact Decimal optimizer computes the highest-net alternative selling plan. No replacement order executes until the farmer explicitly approves it.",
+      },
+    ],
+  },
+  infoHowToUse: {
+    shortLabel: "How to Use",
+    title: "How to Use BloomReserve",
+    subtitle: "Step-by-step walkthrough for farmers, buyers, and reviewers",
+    sections: [
+      {
+        heading: "Step 1 — Start an Isolated Demo Workspace",
+        body: "Choose Bengali, English, or Hindi on the Welcome screen and tap Get Started. No phone number, OTP, or signup is needed. Returning visitors with a valid session go straight to their dashboard.",
+      },
+      {
+        heading: "Step 2 — Add a Harvest & Check Risk",
+        body: "Record a harvest by voice or manual entry (flower type, kg, storage, district, lowest selling price). Optionally upload a flower photo to run vision and Open-Meteo weather risk checks.",
+      },
+      {
+        heading: "Step 3 — Test Buyer Orders & Cancellation",
+        body: "Open Buyer Portal, switch to Buyer Role, create standing demand, place an order, and cancel it. Cancellation releases stock back to Available and generates a farmer recovery plan.",
+      },
+      {
+        heading: "Step 4 — Review & Approve Recovery",
+        body: "Switch back to Farmer View to inspect exact net earnings, listen to the spoken explanation, approve or reject the plan, or share an unconfirmed offer with your own local buyer via WhatsApp.",
+      },
+    ],
+  },
   valFlowerRequired: "Please select a flower type.",
   valQtyInvalid: "Please enter a valid quantity greater than 0 kg (up to 3 decimals).",
   valStorageRequired: "Please select where the flowers are kept.",
@@ -647,6 +694,53 @@ const BN = {
   traceTitle: "কারিগরি বিবরণ",
   skipToContent: "মূল অংশে যান",
   primaryNavLabel: "প্রধান মেনু",
+  helpAndPoliciesTitle: "সহায়তা ও নির্দেশিকা",
+  infoHowItWorks: {
+    shortLabel: "কীভাবে কাজ করে",
+    title: "BloomReserve কীভাবে কাজ করে",
+    subtitle: "ফুল নষ্ট হওয়ার ঝুঁকি যাচাই, ফসল সুরক্ষা ও অর্ডার বাতিলে বিকল্প বিক্রি পরিকল্পনা",
+    sections: [
+      {
+        heading: "১. কথায় বা ফর্মে ফসল নিবন্ধন",
+        body: "বাংলা, হিন্দি বা ইংরেজিতে বলুন অথবা নিজে লিখুন। ভয়েস থেকে তৈরি তথ্য কেবল খসড়া থাকে—আপনি যাচাই করে সংরক্ষণ না করা পর্যন্ত সার্ভারে জমা হয় না।",
+      },
+      {
+        heading: "২. ফুলের ছবি ও বাইরের আবহাওয়া ঝুঁকি",
+        body: "ফুলের ছবি আপলোড করে দৃশ্যমান অবস্থা এবং Open-Meteo থেকে জেলার বাইরের আবহাওয়া যাচাই করুন। কোনো কাল্পনিক ঘণ্টা বা শতাংশ নয়—কেবল কম ঝুঁকি, উচ্চ ঝুঁকি বা অনিশ্চিত দেখানো হয়।",
+      },
+      {
+        heading: "৩. স্থায়ী চাহিদা ও ডেমো অর্ডার",
+        body: "একই আলাদা ডেমো কর্মক্ষেত্রে ক্রেতারা স্থায়ী চাহিদা ও অর্ডার তৈরি করতে পারেন। কৃষকের সর্বনিম্ন দাম ও ব্যক্তিগত স্থানীয় ক্রেতার তথ্য ক্রেতা পোর্টালে কখনোই দেখানো হয় না।",
+      },
+      {
+        heading: "৪. কৃষকের অনুমোদনে বিকল্প বিক্রির পরিকল্পনা",
+        body: "কোনো অর্ডার বাতিল হলে নির্ভুল Decimal হিসাবে খরচ বাদে সর্বোচ্চ আয়ের বিকল্প পরিকল্পনা তৈরি হয়। কৃষকের স্পষ্ট অনুমোদন ছাড়া কোনো বিকল্প অর্ডার কার্যকর হয় না।",
+      },
+    ],
+  },
+  infoHowToUse: {
+    shortLabel: "ব্যবহারের নিয়ম",
+    title: "BloomReserve ব্যবহারের নিয়ম",
+    subtitle: "কৃষক, ক্রেতা ও বিচারকদের জন্য ধাপে ধাপে নির্দেশিকা",
+    sections: [
+      {
+        heading: "ধাপ ১ — আলাদা ডেমো কর্মক্ষেত্র শুরু করুন",
+        body: "স্বাগতম পাতায় বাংলা, ইংরেজি বা হিন্দি বেছে নিয়ে ডেমো শুরু করুন। কোনো ফোন নম্বর বা OTP লাগে না। সক্রিয় সেশন থাকলে সরাসরি হোমে প্রবেশ করা যায়।",
+      },
+      {
+        heading: "ধাপ ২ — ফসল যোগ করুন ও ঝুঁকি দেখুন",
+        body: "কথায় বা নিজে লিখে ফুলের ফসল (ফুলের ধরন, কেজি, সংরক্ষণ, জেলা, সর্বনিম্ন বিক্রির দাম) সংরক্ষণ করুন। এরপর চাইলে ফুলের ছবি দিয়ে ঝুঁকি পরীক্ষা করুন।",
+      },
+      {
+        heading: "ধাপ ৩ — ক্রেতা অর্ডার ও বাতিল পরীক্ষা করুন",
+        body: "ক্রেতা পোর্টালে গিয়ে ক্রেতা ভূমিকায় পরিবর্তন করুন, স্থায়ী চাহিদা তৈরি করুন, অর্ডার দিন এবং অর্ডার বাতিল করুন। এতে ফসল উপলব্ধ মজুদে ফিরে আসে ও বিকল্প পরিকল্পনা তৈরি হয়।",
+      },
+      {
+        heading: "ধাপ ৪ — বিকল্প পরিকল্পনা যাচাই ও অনুমোদন",
+        body: "কৃষক দৃশ্যে ফিরে নির্ভুল হিসাব দেখুন, অডিও ব্যাখ্যা শুনুন, পরিকল্পনা অনুমোদন বা প্রত্যাখ্যান করুন, অথবা নিজস্ব স্থানীয় ক্রেতাকে WhatsApp-এ অনিশ্চিত প্রস্তাব পাঠান।",
+      },
+    ],
+  },
   valFlowerRequired: "অনুগ্রহ করে ফুলের ধরন বেছে নিন।",
   valQtyInvalid: "অনুগ্রহ করে ০ কেজির বেশি সঠিক পরিমাণ লিখুন (সর্বোচ্চ ৩ দশমিক)।",
   valStorageRequired: "ফুল কোথায় রেখেছেন তা নির্বাচন করুন।",
@@ -1029,6 +1123,53 @@ const HI = {
   expiresLabel: "समाप्ति समय",
   skipToContent: "मुख्य सामग्री पर जाएँ",
   primaryNavLabel: "मुख्य नेविगेशन",
+  helpAndPoliciesTitle: "सहायता और मार्गदर्शिका",
+  infoHowItWorks: {
+    shortLabel: "यह कैसे काम करता है",
+    title: "BloomReserve कैसे काम करता है",
+    subtitle: "फूल खराब होने का जोखिम समझें, फसल सुरक्षित रखें और ऑर्डर रद्द होने पर वैकल्पिक बिक्री योजना चुनें",
+    sections: [
+      {
+        heading: "1. बोलकर या फ़ॉर्म से फसल दर्ज करें",
+        body: "बंगाली, हिन्दी या अंग्रेज़ी में बोलें या खुद लिखें। आवाज़ से निकली जानकारी केवल खसड़ा रहती है—आपकी जाँच और सहेजने तक सर्वर पर नहीं जाती।",
+      },
+      {
+        heading: "2. फूल की फोटो और बाहरी मौसम जोखिम",
+        body: "फूल की फोटो अपलोड करके दृश्य स्थिति और Open-Meteo के बाहरी जिला मौसम के आधार पर जोखिम देखें। कोई काल्पनिक घंटे नहीं—केवल कम जोखिम, अधिक जोखिम या अनिश्चित दिखाया जाता है।",
+      },
+      {
+        heading: "3. स्थायी माँग और डेमो ऑर्डर",
+        body: "इसी पृथक डेमो कार्यक्षेत्र में खरीदार स्थायी माँग और ऑर्डर बना सकते हैं। किसान का न्यूनतम बिक्री मूल्य और निजी स्थानीय संपर्क खरीदार पोर्टल से छिपे रहते हैं।",
+      },
+      {
+        heading: "4. किसान की स्वीकृति से वैकल्पिक बिक्री योजना",
+        body: "ऑर्डर रद्द होने पर सटीक Decimal गणित से खर्च के बाद सबसे बेहतर वैकल्पिक योजना बनती है। किसान की स्पष्ट स्वीकृति के बिना कोई नया ऑर्डर लागू नहीं होता।",
+      },
+    ],
+  },
+  infoHowToUse: {
+    shortLabel: "उपयोग कैसे करें",
+    title: "BloomReserve का उपयोग कैसे करें",
+    subtitle: "किसानों, खरीदारों और समीक्षकों के लिए सरल चरण-दर-चरण गाइड",
+    sections: [
+      {
+        heading: "चरण 1 — पृथक डेमो कार्यक्षेत्र शुरू करें",
+        body: "स्वागत स्क्रीन पर बंगाली, अंग्रेज़ी या हिन्दी चुनें और डेमो शुरू करें। किसी फोन नंबर या OTP की आवश्यकता नहीं है। सक्रिय सत्र होने पर सीधे डैशबोर्ड खुलता है।",
+      },
+      {
+        heading: "चरण 2 — फसल दर्ज करें और जोखिम जाँचें",
+        body: "बोलकर या खुद लिखकर फसल दर्ज करें (फूल, मात्रा, भंडारण, जिला, न्यूनतम बिक्री मूल्य)। वैकल्पिक रूप से फोटो अपलोड करके स्थिति और मौसम जोखिम जाँचें।",
+      },
+      {
+        heading: "चरण 3 — खरीदार ऑर्डर और रद्दीकरण आज़माएँ",
+        body: "खरीदार पोर्टल खोलें, खरीदार भूमिका में जाएँ, स्थायी माँग बनाएँ, ऑर्डर दें और उसे रद्द करें। रद्दीकरण से स्टॉक वापस उपलब्ध होता है और वैकल्पिक योजना बनती है।",
+      },
+      {
+        heading: "चरण 4 — वैकल्पिक योजना की समीक्षा और स्वीकृति",
+        body: "किसान दृश्य में लौटकर सटीक हिसाब देखें, ऑडियो विवरण सुनें, योजना स्वीकार या अस्वीकार करें, या अपने निजी स्थानीय खरीदार को WhatsApp पर अनिश्चित प्रस्ताव भेजें।",
+      },
+    ],
+  },
   valFlowerRequired: "कृपया फूल का प्रकार चुनें।",
   valQtyInvalid: "कृपया 0 किग्रा से अधिक सही मात्रा लिखें।",
   valStorageRequired: "कृपया चुनें कि फूल कहाँ रखे गए हैं।",

@@ -119,6 +119,14 @@ export function renderSettings(state, ctx) {
     </section>
 
     <section class="rounded-xl bg-surface-container p-5 flex flex-col gap-3">
+      <h2 class="font-headline text-title-md text-on-surface">${esc(d.helpAndPoliciesTitle)}</h2>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" data-action="nav" data-route="how-it-works" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoHowItWorks.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="how-to-use" class="min-h-[48px] px-4 rounded-md bg-surface border border-outline/30 text-on-surface font-label text-label-sm">${esc(d.infoHowToUse.shortLabel)}</button>
+      </div>
+    </section>
+
+    <section class="rounded-xl bg-surface-container p-5 flex flex-col gap-3">
       <h2 class="font-headline text-title-md text-on-surface">${esc(d.sessionTitle)}</h2>
       ${
         state.session

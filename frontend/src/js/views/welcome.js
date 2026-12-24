@@ -98,9 +98,15 @@ export function renderWelcome(state, ctx) {
       </section>
     </main>
 
-    <footer class="border-t border-outline/20 pt-3 flex flex-wrap items-center justify-between gap-2 text-on-surface-variant font-label text-label-sm">
-      <span>BloomReserve • ${esc(d.tagline)}</span>
-      <span>${ctx.isOnline() ? esc(d.online) : esc(d.offline)}</span>
+    <footer class="border-t border-outline/20 pt-4 flex flex-col gap-3 text-on-surface-variant font-label text-label-sm">
+      <nav aria-label="${esc(d.helpAndPoliciesTitle)}" class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <button type="button" data-action="nav" data-route="how-it-works" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoHowItWorks.shortLabel)}</button>
+        <button type="button" data-action="nav" data-route="how-to-use" class="min-h-[48px] px-2 text-primary underline underline-offset-4 font-medium">${esc(d.infoHowToUse.shortLabel)}</button>
+      </nav>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span>${esc(d.brand)} • ${esc(d.tagline)}</span>
+        <span>${ctx.isOnline() ? esc(d.online) : esc(d.offline)}</span>
+      </div>
     </footer>
   </div>`;
 }

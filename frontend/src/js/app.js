@@ -55,6 +55,7 @@ import { renderBuyer } from "./views/buyer.js";
 import { renderExplainability } from "./views/explainability.js";
 import { renderHarvestsOrders } from "./views/harvests.js";
 import { renderHome } from "./views/home.js";
+import { renderInfoPage } from "./views/info.js";
 import { renderInspection } from "./views/inspection.js";
 import { renderOnboarding } from "./views/onboarding.js";
 import { renderSettings } from "./views/settings.js";
@@ -71,7 +72,10 @@ const ROUTES = new Set([
   "buyer",
   "audit",
   "settings",
+  "how-it-works",
+  "how-to-use",
 ]);
+const INFO_ROUTES = new Set(["how-it-works", "how-to-use"]);
 const FARMER_ONLY_ROUTES = new Set(["home", "voice", "inspect", "audit"]);
 const AUTH_REQUIRED_ROUTES = new Set(["home", "voice", "inspect", "harvests", "buyer", "audit"]);
 
@@ -720,7 +724,7 @@ function renderShell(innerHtml) {
   const d = getDict(state.lang);
   const online = isOnline();
   const isFarmer = !state.session || state.session.role === "farmer";
-  const showNav = !["welcome", "onboarding"].includes(state.route);
+  const showNav = !["welcome", "onboarding"].includes(state.route) && !(INFO_ROUTES.has(state.route) && !state.session);
 
   if (!showNav) return innerHtml;
 
@@ -895,6 +899,10 @@ function render() {
       break;
     case "settings":
       body = renderSettings(state, ctx);
+      break;
+    case "how-it-works":
+    case "how-to-use":
+      body = renderInfoPage(state, state.route);
       break;
     default:
       body = renderWelcome(state, ctx);
