@@ -4,7 +4,7 @@
 
 > **Problem Statement:** Small-scale flower farmers in India struggle with sudden buyer cancellations, language barriers, and perishable stock with no clear fallback plan, which costs them income when flowers lose value before reaching another buyer.
 
-[Live Application](https://bloomreserve.onrender.com/) | [Demo Video](#demo-video) | [Technical Docs](docs/TECHNICAL.md)
+[Live Application](https://bloomreserve.onrender.com/) | [Demo Video](https://drive.google.com/file/d/1ztaWx5CVzztfvqRKZqwfTovsvE-8iui3/view?usp=sharing) | [Technical Docs](docs/TECHNICAL.md)
 
 ![BloomReserve Welcome Page showing English language view, headline Every Flower Deserves a Buyer, and Start Free Demo button](docs/assets/hero_welcome.png)
 
@@ -51,7 +51,7 @@ BloomReserve turns that crisis into a clear choice. It checks eligible backup bu
 
 ### Demo Video
 
-A narrated under-2-minute demo (`BloomReserve_Final_Demo.mp4`, 1080p, 30 FPS, synchronized English subtitles, Indian English narration, real Bengali voice clip, and Bengali summary audio) is prepared locally in the gitignored `submission_artifacts/` directory. Add the public YouTube or Drive link here once uploaded.
+Watch the narrated under-2-minute demonstration (`119s`, 1080p, synchronized English subtitles, Indian English narration, real Bengali voice clip, and Bengali summary audio): **[Watch BloomReserve Demo Video](https://drive.google.com/file/d/1ztaWx5CVzztfvqRKZqwfTovsvE-8iui3/view?usp=sharing)**.
 
 ## Built for Bharat
 
